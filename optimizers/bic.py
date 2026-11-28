@@ -30,9 +30,9 @@ def validate_settings(*, diagonal_bound=.999999, max_restarts=10,
 def validate_covariance(sigma):
     sigma = np.asarray(sigma, dtype=float)
     if (sigma.ndim != 2 or sigma.shape[0] != sigma.shape[1]
-            or not 2 <= len(sigma) <= 4 or not np.all(np.isfinite(sigma))
+            or not 2 <= len(sigma) <= 6 or not np.all(np.isfinite(sigma))
             or not np.allclose(sigma, sigma.T, rtol=1e-12, atol=1e-12)):
-        raise ValueError("BIC requires a finite symmetric covariance with 2 <= N <= 4.")
+        raise ValueError("BIC requires a finite symmetric covariance with 2 <= N <= 6.")
     sigma = (sigma + sigma.T) / 2
     if np.linalg.eigvalsh(sigma)[0] <= 0:
         raise ValueError("BIC requires a positive-definite empirical covariance.")

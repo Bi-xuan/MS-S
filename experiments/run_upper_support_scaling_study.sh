@@ -70,7 +70,7 @@ Usage: $(basename "$0") [run-all | trial [TASK_ID] | aggregate | reselect [OUTPU
               Save oracle fields in each trial NPZ. Add three oracle metrics to
               per-support summaries and only average oracle EC score to the
               pooled summary. Uses TOTAL_CPUS / CPUS_PER_TRIAL concurrent trials.
-  BIC         Fit Gaussian maximum likelihood on all upper supports (2 <= N <= 4).
+  BIC         Fit Gaussian maximum likelihood on all upper supports (2 <= N <= 6).
               Parallel support fits: BIC_SUPPORT_WORKERS (default CPUS_PER_TRIAL),
               from 1 to CPUS_PER_TRIAL; TOTAL_CPUS / CPUS_PER_TRIAL concurrent trials.
               Use fixed saved omega_ref and save BIC fields in NPZs. Refresh per-support
@@ -96,7 +96,8 @@ Usage: $(basename "$0") [run-all | trial [TASK_ID] | aggregate | reselect [OUTPU
   Successful commands write methodological_parameters.json beside their summaries with
   invocation settings and the search, fitting, selection, and comparison
   parameters read from the saved results.
-  Scores are 1 minus the Jaccard distance to the nearest member of the true EC.
+  EC scores are 1 minus the Jaccard distance to the nearest member of the true EC
+  from Graph_equivalent_class. EC recovery means the score is 1.
   All fitting, support-search, objective-floor, and bootstrap settings from
   run_fixed_support_scaling.sh are configurable through the same environment variables.
 

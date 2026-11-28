@@ -65,6 +65,36 @@ def test_score_boundaries_and_isolated_vertices(selected, truth, expected):
     assert score_support(selected, truth, n=4) == pytest.approx(expected)
 
 
+def test_summary_uses_dimension_filtered_ec_for_all_support_estimates(tmp_path):
+    truth = [(0, 1), (1, 2), (2, 3)]
+    selected = [*truth, (0, 2)]
+    assert same_maximal_class(selected, truth, n=4)
+    true_mask = np.eye(4, dtype=bool)
+    for edge in truth:
+        true_mask[edge] = True
+    selected_mask = true_mask.copy()
+    selected_mask[0, 2] = True
+    curve = tmp_path / "objective_curve_sigma_hat.npz"
+    np.savez(
+        curve, n=4, num_samples=100, random_seed=1, support_scope="upper", nested_supports=True,
+        lambda_star_support_edges=truth, lambda_star_dimension=4,
+        d_m_values=[4, 5], selected_support_masks=[true_mask, selected_mask],
+        selected_support_valid=[True, True], oracle_dimension=4, oracle_support_mask=true_mask,
+        lasso_support_mask=selected_mask, bic_support_mask=selected_mask, bic_edge_count=4,
+    )
+    selection = tmp_path / "selection_plateau_bootstrap.json"
+    selection.write_text(json.dumps(dict(selected_dimension=5, selected_edges=selected)))
+
+    summary = _load_trial(curve, selection, 100, 1)
+
+    assert not summary.ec_recovery
+    assert not summary.lasso_ec_recovery
+    assert not summary.bic_ec_recovery
+    assert summary.score == summary.lasso_score == summary.bic_score == .8
+    assert summary.oracle_ec_recovery
+    assert summary.oracle_score == 1.0
+
+
 def save_trial(directory, samples, seed, selected_dimension, *, edge_order=None):
     directory.mkdir(parents=True, exist_ok=True)
     edge_order = edge_order or [(0, 1), (1, 2), (0, 2)]

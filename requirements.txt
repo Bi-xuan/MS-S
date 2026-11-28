@@ -2,11 +2,12 @@ contourpy==1.3.2
 cycler==0.12.1
 exceptiongroup==1.3.1
 fonttools==4.65.0
+graph-equivalent-class @ git+https://github.com/Bi-xuan/Graph_equivalent_class.git@467aadd6d8731cb598d6cccee97415fc50e98051
 iniconfig==2.3.1
 kiwisolver==1.5.1
 lambda-support-recovery @ git+https://github.com/Bi-xuan/lambda-support-recovery.git@9801ad7eba256d156deb9505f413c4c48146f0d7
 matplotlib==3.10.9
-maximal-class-graph @ git+https://github.com/Bi-xuan/maximal_class_graph.git@267b3147f52bad7101d85f9eb6d6267210d1192c
+maximal-class-graph @ git+https://github.com/Bi-xuan/maximal_class_graph.git@9d14f04c9b09518fd57ccecbc9b5e3951e7a7519
 numpy==2.2.6
 packaging==26.3
 pillow==12.3.0

@@ -1,15 +1,15 @@
 """Score directed supports using Jaccard distance to the true equivalent class.
 
-Supports contain zero-based directed edges; self-loops are excluded from all
-distances. Equivalent classes (ECs) are represented by maximal-class families,
-including isolated vertices. Their members range over all directed supports,
-including edges below the diagonal.
+Supports contain zero-based directed edges. Distances exclude self-loops and
+include edges below the diagonal. EC scoring uses Graph_equivalent_class,
+including isolated vertices and filtering by stationary VAR(1) dimension where available.
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
 
+from graph_equivalent_class import list_equivalent_graphs
 from maximal_class_graph import graph_to_maximal_class, list_graphs_in_maximal_class
 
 
@@ -20,7 +20,10 @@ def _edges(support) -> frozenset[tuple[int, int]]:
 def jaccard_distance(left, right) -> float:
     """Return (FP + FN) / (TP + FP + FN), with d(empty, empty) = 0."""
 
-    left, right = _edges(left), _edges(right)
+    return _edge_distance(_edges(left), _edges(right))
+
+
+def _edge_distance(left, right) -> float:
     union = left | right
     return len(left ^ right) / len(union) if union else 0.0
 
@@ -32,23 +35,30 @@ def _maximal_class(edges: frozenset, n: int) -> frozenset:
 
 @lru_cache(maxsize=128)
 def _class_members(family: frozenset) -> tuple[frozenset, ...]:
-    graphs = list_graphs_in_maximal_class(family)
+    return tuple(_member_edges(list_graphs_in_maximal_class(family)))
+
+
+def _member_edges(graphs):
     # The package encodes non-loop directed edges in row-major order.
     edge_order = tuple((i, j) for i in graphs.nodes for j in graphs.nodes if i != j)
-    return tuple(
-        frozenset(edge for bit, edge in enumerate(edge_order) if mask & (1 << bit))
-        for mask in graphs.masks
-    )
+    for mask in graphs.masks:
+        yield frozenset(edge for bit, edge in enumerate(edge_order) if mask & (1 << bit))
+
+
+@lru_cache(maxsize=128)
+def _equivalent_supports(truth: frozenset, n: int) -> frozenset[frozenset]:
+    graphs = list_equivalent_graphs(truth, nodes=range(n), as_iterator=True)
+    return frozenset(_member_edges(graphs))
 
 
 def same_maximal_class(left, right, n: int) -> bool:
-    """Test membership in the same EC, represented by its maximal-class family."""
+    """Test whether both supports have the same maximal-class family."""
 
     return _maximal_class(_edges(left), n) == _maximal_class(_edges(right), n)
 
 
 def distance_to_maximal_class(support, family) -> float:
-    """Jaccard distance to the nearest directed support in the EC family."""
+    """Jaccard distance to the nearest support with the given maximal-class family."""
 
     support = _edges(support)
     family = frozenset(frozenset(group) for group in family)
@@ -76,7 +86,10 @@ def score_support(selected, truth, n: int) -> float:
     """
 
     selected, truth = _edges(selected), _edges(truth)
-    true_class = _maximal_class(truth, n)
-    if _maximal_class(selected, n) == true_class:
+    nodes = range(n)
+    if any(i not in nodes or j not in nodes for i, j in selected):
+        raise ValueError("Selected support edges must use vertices in range(n).")
+    members = _equivalent_supports(truth, n)
+    if selected in members:
         return 1.0
-    return 1.0 - distance_to_maximal_class(selected, true_class)
+    return 1.0 - min(_edge_distance(selected, member) for member in members)

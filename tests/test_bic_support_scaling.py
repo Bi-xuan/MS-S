@@ -71,6 +71,13 @@ def test_all_64_real_fits_and_bic_formula():
     np.testing.assert_array_equal(result["support_mask"], masks[result["selected_index"]])
 
 
+@pytest.mark.parametrize("n", [3, 5, 6])
+def test_diagonal_support_at_fixed_noise(n):
+    sigma = np.diag(np.linspace(1., 3., n))
+    fit = bic.fit_support(sigma, np.eye(n, dtype=bool), omega_ref=.7)
+    np.testing.assert_allclose(fit["fitted_covariance"], sigma, atol=1e-8)
+
+
 def test_diagonal_covariance_selects_empty_edges_at_fixed_noise():
     sigma = np.diag([1., 2., 3., 4.])
     result = bic.select_bic(sigma, 100, omega_ref=.7)

@@ -19,7 +19,7 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from score_support import same_maximal_class, score_support
+from score_support import score_support
 from supports.common import validate_support_mask
 
 DEFAULT_INPUT = PROJECT_ROOT / "experiments" / "output" / "fixed_support_scaling_n4"
@@ -212,25 +212,29 @@ def _load_trial(
 
     selected_error = int(path_errors[selected_index])
     best_error = int(np.min(path_errors))
+    score = score_support(selected_edges, true_edges, n)
+    oracle_score = score_support(oracle_edges, true_edges, n) if oracle_edges is not None else None
+    lasso_score = score_support(lasso_edges, true_edges, n) if lasso_edges is not None else None
+    bic_score = score_support(bic_edges, true_edges, n) if bic_edges is not None else None
     return TrialSummary(
         num_samples=num_samples,
         random_seed=random_seed,
         selected_dimension=selected_dimension,
         precision=float(precision),
         exact_support_recovery=selected_edges == true_edges,
-        ec_recovery=same_maximal_class(selected_edges, true_edges, n),
-        score=score_support(selected_edges, true_edges, n),
+        ec_recovery=score == 1.0,
+        score=score,
         best_on_path_selection=selected_error == best_error,
         true_support_on_path=best_error == 0,
         oracle_exact_support_recovery=(oracle_edges == true_edges if oracle_edges is not None else None),
-        oracle_ec_recovery=(same_maximal_class(oracle_edges, true_edges, n) if oracle_edges is not None else None),
-        oracle_score=(score_support(oracle_edges, true_edges, n) if oracle_edges is not None else None),
+        oracle_ec_recovery=oracle_score == 1.0 if oracle_score is not None else None,
+        oracle_score=oracle_score,
         lasso_exact_support_recovery=(lasso_edges == true_edges if lasso_edges is not None else None),
-        lasso_ec_recovery=(same_maximal_class(lasso_edges, true_edges, n) if lasso_edges is not None else None),
-        lasso_score=(score_support(lasso_edges, true_edges, n) if lasso_edges is not None else None),
+        lasso_ec_recovery=lasso_score == 1.0 if lasso_score is not None else None,
+        lasso_score=lasso_score,
         bic_exact_support_recovery=(bic_edges == true_edges if bic_edges is not None else None),
-        bic_ec_recovery=(same_maximal_class(bic_edges, true_edges, n) if bic_edges is not None else None),
-        bic_score=(score_support(bic_edges, true_edges, n) if bic_edges is not None else None),
+        bic_ec_recovery=bic_score == 1.0 if bic_score is not None else None,
+        bic_score=bic_score,
     )
 
 

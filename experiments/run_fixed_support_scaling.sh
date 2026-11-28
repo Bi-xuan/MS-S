@@ -122,11 +122,14 @@ Usage: $(basename "$0") [run-all | reselect [OUTPUT_FOLDER] | oracle [OUTPUT_FOL
             Save lasso fields in NPZs and add exact/EC recovery and EC score
             to summaries. Configure LASSO_GAMMA_MIN/MAX/COUNT and
             LASSO_GAMMA_SPACING (log or linear); zero is always included.
-  BIC       Fit Gaussian maximum likelihood on all upper supports (2 <= N <= 4).
+  BIC       Fit Gaussian maximum likelihood on all upper supports (2 <= N <= 6).
             Use fixed saved omega_ref, save BIC fields in NPZs, and refresh summaries.
             Parallel support fits: BIC_SUPPORT_WORKERS (default CPUS_PER_TRIAL),
             from 1 to CPUS_PER_TRIAL; TOTAL_CPUS / CPUS_PER_TRIAL concurrent trials.
             Requires saved SUPPORT_SCOPE=upper; accepts lowercase bic too.
+
+  EC scores use the nearest member of the true graph's Graph_equivalent_class
+  under Jaccard distance. EC recovery means the score is 1.
 EOF
 }
 
