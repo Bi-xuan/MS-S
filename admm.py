@@ -6,6 +6,7 @@ import numpy as np
 
 DEFAULT_OMEGA_STAR = 0.1
 DEFAULT_ADMM_RADIUS = 3.75
+DEFAULT_ADMM_TOL = 1e-7
 
 
 def parse_args(argv=None):
@@ -69,6 +70,13 @@ def impose_support(M, mask):
     M_out = M.copy()
     M_out[~mask] = 0.0
     return M_out
+
+
+def threshold_lambda(Lambda, zero_tol):
+    Lambda_thr = Lambda.copy()
+    Lambda_thr[np.abs(Lambda_thr) < zero_tol] = 0.0
+    return Lambda_thr
+
 
 def update_omega(Sigma, Lambda, omega_upper=None):
     n = Sigma.shape[0]
@@ -167,7 +175,7 @@ def admm_solve(
     support_mask,
     beta=None,
     max_iter=500,
-    tol=1e-6,
+    tol=DEFAULT_ADMM_TOL,
     max_restarts=3,
     omega_fixed=None,
     omega_upper=None,
@@ -175,9 +183,17 @@ def admm_solve(
     init_offset=0,
     radius=DEFAULT_ADMM_RADIUS,
     *,
+    consensus_tol=1e-6,
+    zero_tol=1e-5,
     stop_when=None,
 ):
     """Fit a support with automatic beta for fixed omega unless explicitly supplied.
+
+    Stop early when Lambda_1 changes by less than tol, the previous Lambda_1
+    and Lambda_2 differ by less than consensus_tol (both in Frobenius norm),
+    and the updated Lambda_1 has exactly support_mask after thresholding at
+    zero_tol.
+    Finite iterates at the iteration limit are still eligible for scoring.
 
     If provided, stop_when(iteration, L1, L2, previous_L2, omega, beta)
     replaces the default stopping rule. The callback receives read-only inputs
@@ -213,7 +229,7 @@ def admm_solve(
         failed = False
 
         for iteration in range(1, max_iter + 1):
-            L1_prev = L1.copy()
+            L1_prev = L1
             L2_prev = L2
 
             try:
@@ -251,7 +267,11 @@ def admm_solve(
             if stop_when is not None:
                 if stop_when(iteration, L1, L2, L2_prev, omega, beta):
                     break
-            elif np.linalg.norm(L1 - L1_prev, 'fro') < tol:
+            elif (
+                np.linalg.norm(L1 - L1_prev, 'fro') < tol
+                and np.linalg.norm(L1_prev - L2_prev, 'fro') < consensus_tol
+                and np.array_equal(threshold_lambda(L1, zero_tol) != 0, support_mask)
+            ):
                 break
 
         if not failed and is_finite_state(L1, L2, alpha, omega):

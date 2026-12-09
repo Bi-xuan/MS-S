@@ -6,7 +6,7 @@ from math import comb
 
 import numpy as np
 
-from admm import DEFAULT_ADMM_RADIUS, admm_solve
+from admm import DEFAULT_ADMM_RADIUS, DEFAULT_ADMM_TOL, admm_solve, threshold_lambda
 from objective import frobenius_objective
 from supports.common import (
     off_diagonal_edges, support_mask_from_edges, upper_triangular_edges,
@@ -45,12 +45,6 @@ def support_edges_from_mask(mask):
         for j in range(n)
         if i != j and mask[i, j]
     ]
-
-
-def threshold_lambda(Lambda, zero_tol):
-    Lambda_thr = Lambda.copy()
-    Lambda_thr[np.abs(Lambda_thr) < zero_tol] = 0.0
-    return Lambda_thr
 
 
 def is_finite_candidate(Lambda, omega, obj):
@@ -114,6 +108,7 @@ def solve_support_with_restarts(
             init_strategy=init_strategy,
             init_offset=restart_index,
             radius=radius,
+            zero_tol=zero_tol,
         )
         Lambda_thr = threshold_lambda(Lambda, zero_tol)
         obj = frobenius_objective(Sigma, Lambda_thr, omega)
@@ -273,7 +268,7 @@ def rank_preselected_edges(
     preselect_k,
     beta=None,
     max_iter=500,
-    tol=1e-6,
+    tol=DEFAULT_ADMM_TOL,
     zero_tol=1e-5,
     max_restarts=3,
     min_omega=1e-8,
@@ -353,7 +348,7 @@ def optimize_lambda(
     D_m,
     beta=None,
     max_iter=500,
-    tol=1e-6,
+    tol=DEFAULT_ADMM_TOL,
     zero_tol=1e-5,
     obj_tol=1e-8,
     max_restarts=3,
