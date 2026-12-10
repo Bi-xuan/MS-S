@@ -95,10 +95,12 @@ def test_reject_non_nested_candidates_before_bootstrapping(curve):
         bootstrap.select_plateau_bootstrap(**curve)
 
 
-def test_non_nested_optimal_masks_and_signed_gains(monkeypatch, curve):
+@pytest.mark.parametrize("nested", [True, False])
+def test_candidate_masks_and_signed_gains(monkeypatch, curve, nested):
     masks = curve["support_masks"]
-    masks[2, 0, 1] = False
-    masks[2, 2, 0] = True
+    if not nested:
+        masks[2, 0, 1] = False
+        masks[2, 2, 0] = True
     curve["raw_objectives"][2] = .5  # Observed gain against dimension 4 is -.5.
     calls = []
 
@@ -111,9 +113,9 @@ def test_non_nested_optimal_masks_and_signed_gains(monkeypatch, curve):
 
     monkeypatch.setattr(bootstrap, "_fit", fit)
     result = bootstrap.select_plateau_bootstrap(
-        **curve, nested=False, bootstrap_replicates=19, alpha=.051,
+        **curve, nested=nested, bootstrap_replicates=19, alpha=.051,
     )
-    assert result.nested is False
+    assert result.nested is nested
     assert result.selected_dimension == 4
     comparison, = result.comparisons
     assert comparison.observed_gain == -.5
@@ -139,7 +141,7 @@ def test_no_bounded_plateau_fails(curve):
         bootstrap.select_plateau_bootstrap(**curve)
 
 
-def test_both_fixed_masks_refit_same_sample_and_negative_gain_clipped(monkeypatch, curve):
+def test_both_fixed_masks_refit_same_sample_and_preserve_signed_gain(monkeypatch, curve):
     calls = []
     def solver(sigma, mask, **kwargs):
         calls.append((sigma, mask, kwargs))
@@ -147,8 +149,8 @@ def test_both_fixed_masks_refit_same_sample_and_negative_gain_clipped(monkeypatc
     monkeypatch.setattr(bootstrap, "solve_support_with_restarts", solver)
     small, large = curve["support_masks"][1:3]
     sigma = np.eye(3) * .9  # Fixed omega=1 must remain admissible in this draw.
-    gain = bootstrap._bootstrap_gain((sigma, small, large, bootstrap.FitSettings(), True))
-    assert gain == 0
+    gain = bootstrap._bootstrap_gain((sigma, small, large, bootstrap.FitSettings()))
+    assert gain == -1.
     assert len(calls) == 2
     assert calls[0][0] is sigma and calls[1][0] is sigma
     assert calls[0][1] is small and calls[1][1] is large

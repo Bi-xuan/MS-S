@@ -216,15 +216,14 @@ still requires candidate supports to contain the smaller candidates.
 Candidates are tested in decreasing dimension. For each adjacent larger/smaller
 pair, the null is the smaller fitted model's stationary Gaussian covariance.
 Every bootstrap replicate refits **both original support masks**; support
-reconstruction and plateau screening are not repeated. The gain uses raw
-objectives, with `p = (1 + count(T_boot >= T_observed)) / (B + 1)`.
+reconstruction and plateau screening are not repeated. For observed data and
+bootstrap draws, the test statistic is the signed raw contrast of the smaller
+model minus that of the larger model. The p-value is
+`p = (1 + count(T_boot >= T_observed)) / (B + 1)`.
 Only `p < alpha` retains the larger model and stops. Otherwise the procedure
 moves to the next pair, or selects the smallest candidate after all tests fail
 to reject. There is no multiple-testing correction or recommended-scale
-multiplier in this procedure. In nested mode the smaller fit is feasible on
-the larger mask, so negative gains from local optimization are clipped to
-zero. With `nested=False`, observed and bootstrap gains retain their signs,
-and each draw refits the saved optimal masks without searching for new supports.
+multiplier in this procedure.
 
 Bootstrap sample size is the original positive `num_samples` in the NPZ;
 `--num-samples` changes only the penalty. Sampling uses the exact distribution
@@ -408,11 +407,17 @@ The runner reads the saved empirical covariance `Sigma = X.T @ X / num_samples`
 and sample count, plus each trial's saved `omega_ref`. It does not reconstruct
 observations or use generating parameters to fit or select models. Saved trials
 must have `support_scope=upper`.
-The exhaustive implementation accepts `2 <= N <= 4`; for the intended `N=4`
-comparison it fits all 64 strict-upper supports, including the diagonal-only
-model. `run-all` continues to run the original method; invoke `BIC` afterward.
-The package launcher's default N=10 output is outside this implementation's
-supported range; supply the folder containing your saved N=4 trials.
+Exhaustive BIC accepts `2 <= N <= 6` and fits every strict-upper support,
+including the diagonal-only model. Invoke it after `run-all`.
+
+For path BIC, pass `--support-path` to `run_bic_support_scaling.py` or use the
+fixed-support launcher's `bic-path` command. It fits the Gaussian likelihood
+on the saved support at each dimension and uses the Gaussian BIC criterion
+below to choose among those supports. This mode also accepts larger N.
+
+```sh
+bash experiments/run_fixed_support_scaling.sh bic-path path/to/completed-study
+```
 
 For each support m, Gaussian likelihood fitting optimizes Lambda with omega fixed:
 

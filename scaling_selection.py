@@ -871,13 +871,10 @@ def _fit(Sigma, mask, settings, *, bootstrap=False):
 
 
 def _bootstrap_gain(task):
-    Sigma, smaller, larger, settings, nested = task
+    Sigma, smaller, larger, settings = task
     small_fit = _fit(Sigma, smaller, settings, bootstrap=True)
     large_fit = _fit(Sigma, larger, settings, bootstrap=True)
-    gain = float(small_fit[2] - large_fit[2])
-    # Only nested masks make the smaller fit feasible on the larger mask.
-    # For independent optimal supports, a negative gain is a valid outcome.
-    return max(0.0, gain) if nested else gain
+    return float(small_fit[2] - large_fit[2])
 
 
 def _null_covariance(fit):
@@ -903,11 +900,13 @@ def select_plateau_bootstrap(
     """Screen top log-width plateaus, then test adjacent descending dimensions.
 
     Screening uses the supplied (possibly floored) objectives. Tests use raw
-    objectives, refitting both original masks for every draw. Gaussian samples
-    have known zero mean: Wishart(N, Sigma)/N is exactly X.T @ X/N. For N < n,
-    draw X explicitly because the Wishart sampler requires N >= n.
+    objectives and the signed smaller-minus-larger difference for both the
+    observed data and each draw. Both original masks are refitted for every
+    draw. For Gaussian samples with known zero mean, Wishart(N, Sigma)/N has
+    the same distribution as X.T @ X/N. For N < n, draw X explicitly because
+    the Wishart sampler requires N >= n.
     With nested=False, compare each dimension's supplied optimal support
-    without requiring containment, and preserve signed objective differences.
+    without requiring containment.
     Set require_monotonic_penalty=False for support-count weights whose
     penalties may decrease with dimension.
     """
@@ -975,8 +974,6 @@ def select_plateau_bootstrap(
                         "use matching fitting settings or regenerate the curve."
                     )
         observed = float(raw[indices[smaller]] - raw[indices[larger]])
-        if nested:
-            observed = max(0.0, observed)
         null_sigma, radius = _null_covariance(fits[smaller])
         rng = np.random.default_rng(np.random.SeedSequence([seed, smaller, larger]))
         if num_samples >= n:
@@ -986,7 +983,7 @@ def select_plateau_bootstrap(
         else:
             x = rng.multivariate_normal(np.zeros(n), null_sigma, size=(bootstrap_replicates, num_samples))
             samples = x.swapaxes(-1, -2) @ x / num_samples
-        tasks = [(s, masks[indices[smaller]], masks[indices[larger]], settings, nested) for s in samples]
+        tasks = [(s, masks[indices[smaller]], masks[indices[larger]], settings) for s in samples]
         if n_jobs == 1:
             gains = tuple(map(_bootstrap_gain, tasks))
         else:

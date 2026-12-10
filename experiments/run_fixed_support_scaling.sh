@@ -45,9 +45,9 @@ else
         default_output_root+="_greedy"
     fi
     OUTPUT_ROOT="${OUTPUT_ROOT:-${default_output_root}}"
-    if [[ "${COMMAND}" == "oracle" || "${COMMAND}" == "lasso" || "${COMMAND}" == "BIC" || "${COMMAND}" == "bic" ]]; then
-        OUTPUT_ROOT="${2:-${OUTPUT_ROOT}}"
-    fi
+    case "${COMMAND}" in
+        oracle|lasso|BIC|bic|bic-path) OUTPUT_ROOT="${2:-${OUTPUT_ROOT}}" ;;
+    esac
 fi
 N_JOBS="${N_JOBS:-${SLURM_CPUS_PER_TASK:-${NSLOTS:-8}}}"
 TRIALS_PATH="${OUTPUT_ROOT}/selection_trials.csv"
@@ -82,7 +82,7 @@ fi
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [run-all | reselect [OUTPUT_FOLDER] | oracle [OUTPUT_FOLDER] | lasso [OUTPUT_FOLDER] | BIC [OUTPUT_FOLDER]]
+Usage: $(basename "$0") [run-all | reselect [OUTPUT_FOLDER] | oracle [OUTPUT_FOLDER] | lasso [OUTPUT_FOLDER] | BIC [OUTPUT_FOLDER] | bic-path [OUTPUT_FOLDER]]
 
   Set LAMBDA_STAR_OFFDIAG_ABS_MIN and LAMBDA_STAR_OFFDIAG_ABS_MAX
   to bound the absolute values of nonzero Lambda_star off-diagonal entries.
@@ -127,6 +127,8 @@ Usage: $(basename "$0") [run-all | reselect [OUTPUT_FOLDER] | oracle [OUTPUT_FOL
             Parallel support fits: BIC_SUPPORT_WORKERS (default CPUS_PER_TRIAL),
             from 1 to CPUS_PER_TRIAL; TOTAL_CPUS / CPUS_PER_TRIAL concurrent trials.
             Requires saved SUPPORT_SCOPE=upper; accepts lowercase bic too.
+  bic-path  Fit Gaussian maximum likelihood on one saved support per dimension.
+            Uses the same fixed omega, BIC penalty, and worker settings as BIC.
 
   EC scores use the nearest member of the true graph's Graph_equivalent_class
   under Jaccard distance. EC recovery means the score is 1.
@@ -365,9 +367,14 @@ EOF_COMPARISON
 }
 
 case "${COMMAND}" in
-    BIC|bic)
+    BIC|bic|bic-path)
         (($# <= 2)) || { usage >&2; exit 2; }
-        "${PYTHON:-python}" experiments/run_bic_support_scaling.py "${OUTPUT_ROOT}" \
+        bic_options=("${OUTPUT_ROOT}")
+        if [[ "${COMMAND}" == "bic-path" ]]; then
+            bic_options+=(--support-path)
+        fi
+        "${PYTHON:-python}" experiments/run_bic_support_scaling.py \
+            "${bic_options[@]}" \
             --total-cpus "${TOTAL_CPUS}" --cpus-per-trial "${CPUS_PER_TRIAL}" \
             --support-workers "${BIC_SUPPORT_WORKERS:-${CPUS_PER_TRIAL}}" \
             --diagonal-bound "${BIC_DIAGONAL_BOUND:-0.999999}" \

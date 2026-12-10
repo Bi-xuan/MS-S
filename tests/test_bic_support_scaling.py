@@ -218,6 +218,58 @@ def test_real_runner_preserves_archive_and_refreshes_comparisons(
     assert (tmp_path / "regenerated.md").read_text() == summary
 
 
+def test_saved_support_path_bic_fits_only_the_saved_masks(tmp_path):
+    curve = save_trial(tmp_path)
+    with np.load(curve) as saved:
+        arrays = dict(saved)
+    n = 8
+    diagonal = np.eye(n, dtype=bool)
+    truth = diagonal.copy()
+    truth[0, 2] = True
+    larger = truth.copy()
+    larger[1, 2] = True
+    signal = np.eye(n) * .35
+    signal[0, 2] = .8
+    omega_ref = float(arrays["omega_ref"])
+    _, unit_covariance, _ = bic._likelihood(signal, np.eye(n), omega_ref)
+    masks = np.array([diagonal, truth, larger])
+    arrays.update(n=n, Sigma=omega_ref * unit_covariance, d_m_values=[1, 2, 3],
+                  selected_support_masks=masks, selected_support_valid=[True] * 3,
+                  oracle_support_mask=truth, lasso_support_mask=truth,
+                  objective_values=[0., 100., 100.])
+    np.savez_compressed(curve, **arrays)
+
+    runner.run_bic(tmp_path, support_path=True, total_cpus=1, cpus_per_trial=1)
+
+    with np.load(curve) as saved:
+        np.testing.assert_array_equal(saved["bic_candidate_support_masks"], masks)
+        np.testing.assert_array_equal(saved["bic_candidate_dimensions"], [1, 2, 3])
+        np.testing.assert_allclose(saved["bic_candidate_criterion_values"],
+                                   np.arange(3) * np.log(100) - 2 * saved["bic_candidate_log_likelihoods"])
+        np.testing.assert_array_equal(saved["objective_values"], [0., 100., 100.])
+        assert saved["bic_dimension"] == 2
+        assert saved["bic_on_support_path"]
+    summary = (tmp_path / "selection_summary.md").read_text()
+    assert "Average Path BIC EC score" in summary
+    assert "Refits the Gaussian likelihood on the saved support" in summary
+
+
+def test_nested_path_retries_if_likelihood_decreases(monkeypatch):
+    sigma = np.eye(2)
+    masks = np.array([np.eye(2, dtype=bool), np.triu(np.ones((2, 2), dtype=bool))])
+    previous_lambda = .5 * sigma
+    fits = [dict(objective_value=2., fitted_lambda=previous_lambda), dict(objective_value=3.)]
+
+    def retry(sigma, mask, *, omega_ref, initial_lambda):
+        np.testing.assert_array_equal(mask, masks[1])
+        np.testing.assert_array_equal(initial_lambda, previous_lambda)
+        return dict(objective_value=1.5)
+
+    monkeypatch.setattr(bic, "fit_support", retry)
+    bic._check_nested_path_fits(fits, masks, sigma, .7, {})
+    assert fits[1]["objective_value"] == 1.5
+
+
 def test_upper_study_reselect_and_pooled_summaries(tmp_path, monkeypatch):
     def selected(sigma, count, **options):
         mask = np.eye(4, dtype=bool)

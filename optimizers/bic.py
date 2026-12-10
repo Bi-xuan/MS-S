@@ -1,4 +1,4 @@
-"""Exhaustive upper-support Gaussian likelihood selection for small matrices.
+"""Gaussian likelihood selection on upper-triangular supports.
 
 Omega is fixed to the trial's saved omega_ref for every candidate support.
 Support masks, rather than thresholded coefficients, determine the penalty.
@@ -30,9 +30,9 @@ def validate_settings(*, diagonal_bound=.999999, max_restarts=10,
 def validate_covariance(sigma):
     sigma = np.asarray(sigma, dtype=float)
     if (sigma.ndim != 2 or sigma.shape[0] != sigma.shape[1]
-            or not 2 <= len(sigma) <= 6 or not np.all(np.isfinite(sigma))
+            or len(sigma) < 2 or not np.all(np.isfinite(sigma))
             or not np.allclose(sigma, sigma.T, rtol=1e-12, atol=1e-12)):
-        raise ValueError("BIC requires a finite symmetric covariance with 2 <= N <= 6.")
+        raise ValueError("BIC requires a finite symmetric covariance with N >= 2.")
     sigma = (sigma + sigma.T) / 2
     if np.linalg.eigvalsh(sigma)[0] <= 0:
         raise ValueError("BIC requires a positive-definite empirical covariance.")
@@ -66,7 +66,7 @@ def _decode(x, n, rows, cols):
 
 def _likelihood(matrix, sigma, omega_ref):
     """Return logdet(C)+tr(C^-1 S) and unit covariance at fixed omega_ref."""
-    unit = solve_discrete_lyapunov(matrix.T, np.eye(len(matrix)), method="direct")
+    unit = _solve_lyapunov(matrix.T, np.eye(len(matrix)))
     unit = (unit + unit.T) / 2
     factor = cho_factor(unit, lower=True, check_finite=True)
     inverse = cho_solve(factor, np.eye(len(matrix)))
@@ -74,6 +74,12 @@ def _likelihood(matrix, sigma, omega_ref):
     value = float(logdet + len(matrix) * np.log(omega_ref)
                   + np.sum(inverse * sigma) / omega_ref)
     return value, unit, inverse
+
+
+def _solve_lyapunov(matrix, rhs):
+    # Avoid a dense N**2 system for larger covariances on the support path.
+    method = "direct" if len(matrix) <= 6 else "bilinear"
+    return solve_discrete_lyapunov(matrix, rhs, method=method)
 
 
 def _objective_gradient(x, sigma, omega_ref, rows, cols):
@@ -84,7 +90,7 @@ def _objective_gradient(x, sigma, omega_ref, rows, cols):
             value, unit, inverse = _likelihood(matrix, sigma, omega_ref)
             # Adjoint Lyapunov differentiation of the unit-noise covariance.
             covariance_gradient = inverse - inverse @ sigma @ inverse / omega_ref
-            adjoint = solve_discrete_lyapunov(matrix, covariance_gradient, method="direct")
+            adjoint = _solve_lyapunov(matrix, covariance_gradient)
         adjoint = (adjoint + adjoint.T) / 2
         gradient = 2 * unit @ matrix @ adjoint
         derivative = np.r_[np.diag(gradient), gradient[rows, cols]]
@@ -120,21 +126,23 @@ def _optimization_gradient(y, sigma, omega_ref, rows, cols):
 def _initial_states(sigma, mask, bound, max_restarts):
     n = len(sigma)
     rows, cols = np.where(np.triu(mask, 1))
-    signs = [np.r_[s, 1.] for s in itertools.product((-1., 1.), repeat=n - 1)]
+    num_sign_patterns = 1 << (n - 1)
     r = np.linalg.cholesky(sigma).T
     minimum = np.linalg.eigvalsh(sigma)[0]
     for restart in range(max_restarts):
         # Dense covariance-factor starts cover all diagonal signs modulo the
         # exact global sign symmetry. Additional starts change only the
         # initialization noise scale; the likelihood always uses fixed omega_ref.
-        fraction = (.5, .9, .1)[(restart // len(signs)) % 3]
+        cycle, pattern = divmod(restart, num_sign_patterns)
+        signs = [1. if pattern & (1 << bit) else -1. for bit in reversed(range(n - 1))]
+        fraction = (.5, .9, .1)[cycle % 3]
         c = np.linalg.cholesky(sigma - fraction * minimum * np.eye(n)).T
-        matrix = np.linalg.solve(r, np.diag(signs[restart % len(signs)]) @ c)
+        matrix = np.linalg.solve(r, np.asarray([*signs, 1.])[:, None] * c)
         yield np.r_[np.clip(np.diag(matrix), -bound, bound), matrix[rows, cols]]
 
 
 def fit_support(sigma, mask, *, omega_ref, diagonal_bound=.999999, max_restarts=10,
-                max_iter=1500, tol=1e-6):
+                max_iter=1500, tol=1e-6, initial_lambda=None):
     """Fit Lambda at fixed omega_ref with restarts and gradient validation."""
     validate_settings(diagonal_bound=diagonal_bound, max_restarts=max_restarts,
                       max_iter=max_iter, tol=tol)
@@ -150,7 +158,11 @@ def fit_support(sigma, mask, *, omega_ref, diagonal_bound=.999999, max_restarts=
     bounds = [(-coordinate_bound, coordinate_bound)] * n + [(None, None)] * len(rows)
     best = None
     valid_restarts = 0
-    for start in _initial_states(sigma, mask, diagonal_bound, max_restarts):
+    starts = _initial_states(sigma, mask, diagonal_bound, max_restarts)
+    if initial_lambda is not None:
+        warm_start = np.r_[np.diag(initial_lambda), initial_lambda[rows, cols]]
+        starts = itertools.chain((warm_start,), starts)
+    for start in starts:
         start = np.r_[np.arctanh(start[:n]),
                       start[n:] / (1 - start[rows] * start[cols])]
         result = minimize(
@@ -187,8 +199,37 @@ def fit_support(sigma, mask, *, omega_ref, diagonal_bound=.999999, max_restarts=
     return best
 
 
-def select_bic(sigma, num_samples, *, omega_ref, n_jobs=1, **fit_options):
-    """Fit all upper supports at fixed omega_ref; unresolved fits fail the trial."""
+def validate_path_supports(support_masks, n):
+    """Validate one upper-triangular mask per dimension, ordered by edge count."""
+    masks = np.asarray(support_masks, dtype=bool)
+    if (masks.ndim != 3 or masks.shape[1:] != (n, n) or not len(masks)
+            or not np.all(np.diagonal(masks, axis1=1, axis2=2))
+            or np.any(np.tril(masks, -1))):
+        raise ValueError("BIC requires nonempty upper-triangular path masks with all diagonals.")
+    dimensions = np.count_nonzero(masks, axis=(1, 2)) - n + 1
+    if np.any(np.diff(dimensions) <= 0):
+        raise ValueError("BIC requires one path support per dimension in increasing order.")
+    return masks, dimensions
+
+
+def _check_nested_path_fits(fits, masks, sigma, omega_ref, fit_options):
+    # A model allowing more edges can attain the preceding fit by setting
+    # the new edges to zero. Retry from that fit if independent starts lose it.
+    for index in range(1, len(fits)):
+        previous = fits[index - 1]
+        maximum_loss = previous["objective_value"] + 1e-9
+        if fits[index]["objective_value"] <= maximum_loss or np.any(masks[index - 1] & ~masks[index]):
+            continue
+        retry = fit_support(sigma, masks[index], omega_ref=omega_ref,
+                            initial_lambda=previous["fitted_lambda"], **fit_options)
+        if retry["objective_value"] > maximum_loss:
+            dimension = int(np.count_nonzero(masks[index]) - len(sigma) + 1)
+            raise ValueError(f"BIC likelihood decreased at nested dimension {dimension} after refitting.")
+        fits[index] = retry
+
+
+def select_bic(sigma, num_samples, *, omega_ref, n_jobs=1, support_masks=None, **fit_options):
+    """Fit each candidate at fixed omega_ref and minimize Gaussian BIC."""
     validate_settings(**fit_options)
     if (isinstance(n_jobs, bool) or not isinstance(n_jobs, (int, np.integer))
             or n_jobs < 1):
@@ -198,7 +239,12 @@ def select_bic(sigma, num_samples, *, omega_ref, n_jobs=1, **fit_options):
     if (isinstance(num_samples, bool) or not np.isfinite(num_samples)
             or int(num_samples) != num_samples or num_samples < len(sigma)):
         raise ValueError("BIC num_samples must be an integer >= N.")
-    masks = np.array(list(upper_support_masks(len(sigma))))
+    if support_masks is None:
+        if len(sigma) > 6:
+            raise ValueError("Exhaustive BIC requires 2 <= N <= 6; supply a support path for larger N.")
+        masks = np.array(list(upper_support_masks(len(sigma))))
+    else:
+        masks, _ = validate_path_supports(support_masks, len(sigma))
     if n_jobs == 1:
         fits = [fit_support(sigma, mask, omega_ref=omega_ref, **fit_options) for mask in masks]
     else:
@@ -207,6 +253,8 @@ def select_bic(sigma, num_samples, *, omega_ref, n_jobs=1, **fit_options):
             # candidate arrays and the exact BIC tie rule deterministic.
             fits = list(executor.map(partial(fit_support, sigma, omega_ref=omega_ref,
                                              **fit_options), masks))
+    if support_masks is not None:
+        _check_nested_path_fits(fits, masks, sigma, omega_ref, fit_options)
     counts = np.count_nonzero(masks, axis=(1, 2)) - len(sigma)
     losses = np.array([fit["objective_value"] for fit in fits])
     penalties = counts * np.log(num_samples)

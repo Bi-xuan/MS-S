@@ -47,6 +47,7 @@ class TrialSummary:
     bic_exact_support_recovery: bool | None = None
     bic_ec_recovery: bool | None = None
     bic_score: float | None = None
+    bic_on_support_path: bool = False
 
 
 def _mask_edges(mask: np.ndarray, support_scope: str = "all") -> frozenset[tuple[int, int]]:
@@ -119,11 +120,14 @@ def _load_trial(
                 raise ValueError(f"{curve_path} has an invalid upper-triangular lasso support.")
             lasso_edges = _mask_edges(lasso_mask)
         bic_edges = None
+        bic_on_support_path = False
         if "bic_support_mask" in data:
             allowed = _mask_edges(np.ones((n, n), dtype=bool), "upper")
             bic_mask = validate_support_mask(data["bic_support_mask"], n,
                                              int(data["bic_edge_count"]), allowed)
             bic_edges = _mask_edges(bic_mask)
+            if "bic_on_support_path" in data:
+                bic_on_support_path = bool(data["bic_on_support_path"].item())
 
     if num_samples != expected_num_samples:
         raise ValueError(
@@ -235,6 +239,7 @@ def _load_trial(
         bic_exact_support_recovery=(bic_edges == true_edges if bic_edges is not None else None),
         bic_ec_recovery=bic_score == 1.0 if bic_score is not None else None,
         bic_score=bic_score,
+        bic_on_support_path=bic_on_support_path,
     )
 
 
@@ -303,6 +308,8 @@ def _has_bic(trials: list[TrialSummary]) -> bool:
     present = [trial.bic_score is not None for trial in trials]
     if any(present) and not all(present):
         raise ValueError("BIC results are missing for some trials; run BIC on the complete study.")
+    if len({trial.bic_on_support_path for trial in trials if trial.bic_score is not None}) > 1:
+        raise ValueError("BIC results mix exhaustive and saved support paths; run one method on the complete study.")
     return bool(present) and all(present)
 
 
@@ -388,9 +395,10 @@ def write_markdown_summary(
                      f" Average lasso EC score over {expected_seeds} seeds |")
         lines[1] += "---:|---:|---:|"
     if has_bic:
-        lines[0] += (f" BIC exact support recovery (x/{expected_seeds}) |"
-                     f" BIC EC recovery (x/{expected_seeds}) |"
-                     f" Average BIC EC score over {expected_seeds} seeds |")
+        bic_label = "Path BIC" if trials[0].bic_on_support_path else "BIC"
+        lines[0] += (f" {bic_label} exact support recovery (x/{expected_seeds}) |"
+                     f" {bic_label} EC recovery (x/{expected_seeds}) |"
+                     f" Average {bic_label} EC score over {expected_seeds} seeds |")
         lines[1] += "---:|---:|---:|"
     for num_samples in sample_sizes:
         sample_trials = [
@@ -429,6 +437,14 @@ def write_markdown_summary(
             bic_mean = fsum(trial.bic_score for trial in sample_trials) / len(sample_trials)
             lines[-1] += f" {bic_exact}/{expected_seeds} | {bic_ec}/{expected_seeds} | {bic_mean:.6f} |"
 
+    if has_bic and trials[0].bic_on_support_path:
+        lines.extend((
+            "",
+            "**Path BIC.** Refits the Gaussian likelihood on the saved support at each dimension "
+            "with omega fixed at the trial's saved `omega_ref`. Selects the minimum of "
+            "`k × log(n) − 2 × log(L̂)`, where `k` counts off-diagonal edges and `n` is the sample size. "
+            "Ties favor the smaller dimension.",
+        ))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
