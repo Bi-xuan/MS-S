@@ -331,7 +331,17 @@ def run_bootstrap(input_path, selection_data, args):
             progress=lambda message: print(message, flush=True),
             nested=nested,
             require_monotonic_penalty=selection_data["lm_mode"] != "support-count",
+            allow_endpoint_candidates=getattr(args, "allow_endpoint_candidates", False),
         )
+        selected_fit = {}
+        if "selected_lambdas" in data and "selected_omegas" in data:
+            index = np.flatnonzero(data["d_m_values"] == result.selected_dimension)[0]
+            selected_fit = dict(
+                selected_support_mask=data["selected_support_masks"][index].tolist(),
+                selected_lambda=data["selected_lambdas"][index].tolist(),
+                selected_omega=float(data["selected_omegas"][index]),
+                selected_objective=float(data["objective_values"][index]),
+            )
     print(f"Loaded: {input_path}")
     print(f"Method: {result.method}")
     print(f"Nested supports: {result.nested}")
@@ -346,7 +356,7 @@ def run_bootstrap(input_path, selection_data, args):
         output = Path(args.output_json)
         if output.resolve() == input_path.resolve():
             raise ValueError("The JSON output must not overwrite the input curve.")
-        payload = asdict(result)
+        payload = {**asdict(result), **selected_fit}
         payload.update(input=str(input_path), objective_floor=selection_data["objective_floor"],
                        Lm=selection_data["constants"].Lm if selection_data["lm_mode"] == "constant"
                        else selection_data["lm_values"].tolist(),
@@ -384,6 +394,8 @@ def parse_args(argv=None):
     )
     parser.add_argument("--top-plateaus", type=int, default=3,
                         help="Number of longest bounded plateaus to keep for bootstrap selection. Default: 3.")
+    parser.add_argument("--allow-endpoint-candidates", action="store_true",
+                        help="Compare the penalty-path endpoints when there are no bounded plateaus.")
     parser.add_argument("--nested", "--nested-supports", type=str.lower, choices=("true", "false"),
                         help="Require nested bootstrap candidate supports. Defaults to the saved curve mode (true for legacy curves).")
     parser.add_argument("--bootstrap-replicates", type=int, default=199,

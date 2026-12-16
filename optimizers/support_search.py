@@ -92,6 +92,7 @@ def solve_support_with_restarts(
     omega_upper=None,
     init_strategy="halton",
     radius=DEFAULT_ADMM_RADIUS,
+    require_nonzero_diagonal=False,
 ):
     runs = []
 
@@ -111,6 +112,12 @@ def solve_support_with_restarts(
             zero_tol=zero_tol,
         )
         Lambda_thr = threshold_lambda(Lambda, zero_tol)
+        if require_nonzero_diagonal:
+            diagonal = np.diag(Lambda)
+            if np.any(diagonal == 0):
+                continue
+            # Threshold optional edges without dropping mandatory coefficients.
+            np.fill_diagonal(Lambda_thr, diagonal)
         obj = frobenius_objective(Sigma, Lambda_thr, omega)
 
         if not is_finite_candidate(Lambda_thr, omega, obj):
@@ -145,6 +152,7 @@ def solve_support_worker(task):
         omega_fixed,
         omega_upper,
         radius,
+        require_nonzero_diagonal,
         seed,
         init_strategy,
     ) = task
@@ -165,6 +173,7 @@ def solve_support_worker(task):
         omega_upper=omega_upper,
         init_strategy=init_strategy,
         radius=radius,
+        require_nonzero_diagonal=require_nonzero_diagonal,
     )
 
     return support_index, mask, result
@@ -279,6 +288,7 @@ def rank_preselected_edges(
     init_strategy="halton",
     direction_policy="directed",
     radius=DEFAULT_ADMM_RADIUS,
+    require_nonzero_diagonal=False,
 ):
     """Rank directed off-diagonal edges by their one-edge support objective."""
     n = Sigma.shape[0]
@@ -310,6 +320,7 @@ def rank_preselected_edges(
                 omega_fixed,
                 omega_upper,
                 radius,
+                require_nonzero_diagonal,
                 None if random_seed is None else random_seed + edge_index,
                 init_strategy,
             )
@@ -369,6 +380,7 @@ def optimize_lambda(
     fit_omega_ref=False,
     kappa=0.93,
     radius=DEFAULT_ADMM_RADIUS,
+    require_nonzero_diagonal=False,
 ):
     """
     Optimize Lambda over a support iterator.
@@ -492,6 +504,7 @@ def optimize_lambda(
             init_strategy=init_strategy,
             direction_policy=preselect_direction_policy,
             radius=radius,
+            require_nonzero_diagonal=require_nonzero_diagonal,
         )
         metadata["preselected_edges"] = selected_edges
         metadata["preselected_scores"] = selected_scores
@@ -553,6 +566,7 @@ def optimize_lambda(
                 omega_ref,
                 omega_upper,
                 radius,
+                require_nonzero_diagonal,
                 None if random_seed is None else random_seed + support_index,
                 init_strategy,
             )
@@ -629,6 +643,7 @@ def optimize_lambda(
             omega_upper=free_omega_upper,
             init_strategy=init_strategy,
             radius=radius,
+            require_nonzero_diagonal=require_nonzero_diagonal,
         )
 
         if final_result is None:

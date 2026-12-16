@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 import admm
-from optimizers.support_search import solve_support_with_restarts
+from objective import frobenius_objective
+from optimizers import support_search
 
 
 ZERO_TOL = 1e-3
@@ -32,7 +33,7 @@ def test_admm_stopping_rule(
     pending = iter(updates)
     monkeypatch.setattr(admm, "solve_on_support", lambda *args: np.array([[next(pending)]]))
 
-    fitted, omega, obj = solve_support_with_restarts(
+    fitted, omega, obj = support_search.solve_support_with_restarts(
         np.eye(1),
         np.ones((1, 1), dtype=bool),
         beta=1.0,
@@ -48,3 +49,18 @@ def test_admm_stopping_rule(
     np.testing.assert_array_equal(fitted, [[expected]])
     assert omega == 0.5
     assert obj == pytest.approx((0.5 - expected**2) ** 2)
+
+
+def test_required_diagonal_survives_thresholding(monkeypatch):
+    Sigma = np.eye(2)
+    small = ZERO_TOL / 2
+    attempts = iter([(np.diag([0., .5]), .5), (np.array([[small, small], [0., .4]]), .5)])
+    monkeypatch.setattr(support_search, "admm_solve", lambda *args, **kwargs: next(attempts))
+
+    fitted, omega, obj = support_search.solve_support_with_restarts(
+        Sigma, np.ones((2, 2), dtype=bool), beta=1., max_iter=1, tol=1e-7,
+        zero_tol=ZERO_TOL, max_restarts=2, min_omega=0., require_nonzero_diagonal=True,
+    )
+
+    np.testing.assert_array_equal(fitted, np.diag([small, .4]))
+    assert obj == pytest.approx(frobenius_objective(Sigma, fitted, omega))

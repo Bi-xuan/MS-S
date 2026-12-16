@@ -17,7 +17,7 @@ from optimizers.support_search import (
     optimize_lambda, rank_preselected_edges, resolve_omega_ref,
 )
 from optimizers.nested_search import (
-    SEARCH_OPTIONS, NestedCurveResult, compute_forward_backward_nested_curve,
+    SEARCH_OPTIONS, CurveResult, NestedCurveResult, compute_forward_backward_nested_curve,
 )
 from supports.common import off_diagonal_edges, upper_triangular_edges, validate_support_mask
 from supports.preselected import normalize_preselected_edges
@@ -125,6 +125,8 @@ def compute_objective_curve(
     kappa=0.93,
     search_option="forward",
     radius=DEFAULT_ADMM_RADIUS,
+    store_fits=False,
+    require_nonzero_diagonal=False,
 ):
     """Fit each dimension, by default along a greedy forward-nested path."""
     if search_option not in SEARCH_OPTIONS:
@@ -228,12 +230,34 @@ def compute_objective_curve(
     if search_option == "forward-backward-nested":
         return compute_forward_backward_nested_curve(
             Sigma, allowed_edges, obj_tol=obj_tol,
-            initial_curve_result=initial_curve_result, save_callback=save_callback,
+            initial_curve_result=initial_curve_result, save_callback=save_callback, store_fits=store_fits,
             beta=beta, max_iter=max_iter, tol=tol, zero_tol=zero_tol,
             max_restarts=max_restarts, min_omega=min_omega, omega_ref=omega_ref,
             n_jobs=n_jobs, random_seed=random_seed, init_strategy=init_strategy,
             refine_after_fixed_omega=refine_after_fixed_omega, radius=radius,
+            require_nonzero_diagonal=require_nonzero_diagonal,
         )
+
+    selected_lambdas = []
+    selected_omegas = []
+    if store_fits and initial_curve_result is not None:
+        if getattr(initial_curve_result, "selected_lambdas", None) is None:
+            raise ValueError("Initial curve does not contain the fitted Lambdas.")
+        selected_lambdas.extend(initial_curve_result.selected_lambdas)
+        selected_omegas.extend(initial_curve_result.selected_omegas)
+
+    def curve_result():
+        arrays = (
+            np.array(exact_d_m_values),
+            np.array(exact_objective_values),
+            np.array(fallback_d_m_values),
+            np.array(fallback_objective_values),
+            np.array(selected_support_masks, dtype=bool),
+            np.array(selected_support_valid, dtype=bool),
+        )
+        if store_fits:
+            return CurveResult(arrays, np.array(selected_lambdas), np.array(selected_omegas))
+        return arrays
 
     completed_d_m_values = set(int(d_m) for d_m in exact_d_m_values)
 
@@ -273,6 +297,7 @@ def compute_objective_curve(
                 support_scope=support_scope,
                 previous_support_mask=previous_mask,
                 radius=radius,
+                require_nonzero_diagonal=require_nonzero_diagonal,
             )
         Lambda, omega, obj, metadata = solve_result
 
@@ -287,59 +312,29 @@ def compute_objective_curve(
                 f"  No finite solution was found for D_m = {d_m}; "
                 "recording objective = Inf."
             )
-            exact_d_m_values.append(d_m)
-            exact_objective_values.append(np.inf)
-            selected_support_masks.append(np.zeros((n, n), dtype=bool))
-            selected_support_valid.append(False)
-            completed_d_m_values.add(d_m)
-            if save_callback is not None:
-                save_callback(
-                    (
-                        np.array(exact_d_m_values),
-                        np.array(exact_objective_values),
-                        np.array(fallback_d_m_values),
-                        np.array(fallback_objective_values),
-                        np.array(selected_support_masks, dtype=bool),
-                        np.array(selected_support_valid, dtype=bool),
-                    )
-                )
-            continue
-
-        if nested_supports:
-            chosen = validate_support_mask(metadata["selected_support_mask"], n, d_m - 1, allowed_edges)
-            if previous_mask is not None and np.any(previous_mask & ~chosen):
-                raise ValueError("Selected support does not extend the previous dimension.")
-        print(f"  Objective = {obj:.6f}")
+            obj, chosen, valid = np.inf, np.zeros((n, n), dtype=bool), False
+            if store_fits:
+                Lambda, omega = np.full((n, n), np.nan), np.nan
+        else:
+            chosen = np.array(metadata["selected_support_mask"], dtype=bool)
+            if nested_supports:
+                chosen = validate_support_mask(chosen, n, d_m - 1, allowed_edges)
+                if previous_mask is not None and np.any(previous_mask & ~chosen):
+                    raise ValueError("Selected support does not extend the previous dimension.")
+            valid = True
+            print(f"  Objective = {obj:.6f}")
         exact_d_m_values.append(d_m)
         exact_objective_values.append(obj)
-        selected_support_masks.append(
-            np.array(metadata["selected_support_mask"], dtype=bool)
-        )
-        selected_support_valid.append(True)
+        selected_support_masks.append(chosen)
+        selected_support_valid.append(valid)
+        if store_fits:
+            selected_lambdas.append(Lambda)
+            selected_omegas.append(omega)
         completed_d_m_values.add(d_m)
         if save_callback is not None:
-            save_callback(
-                (
-                    np.array(exact_d_m_values),
-                    np.array(exact_objective_values),
-                    np.array(fallback_d_m_values),
-                    np.array(fallback_objective_values),
-                    np.array(selected_support_masks, dtype=bool),
-                    np.array(selected_support_valid, dtype=bool),
-                )
-            )
+            save_callback(curve_result())
 
-    d_m_values = np.array(exact_d_m_values)
-    objective_values = np.array(exact_objective_values)
-
-    return (
-        d_m_values,
-        objective_values,
-        np.array(fallback_d_m_values),
-        np.array(fallback_objective_values),
-        np.array(selected_support_masks, dtype=bool),
-        np.array(selected_support_valid, dtype=bool),
-    )
+    return curve_result()
 
 
 def lambda_star_for_dimension(

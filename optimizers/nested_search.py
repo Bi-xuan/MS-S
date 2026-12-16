@@ -13,11 +13,21 @@ from supports.common import validate_support_mask
 SEARCH_OPTIONS = ("forward", "forward-backward-nested", "greedy")
 
 
-class NestedCurveResult(tuple):
-    """Keep the legacy six curve arrays, with separate checkpoint history."""
+class CurveResult(tuple):
+    """Keep the six curve arrays and optionally attach each winning fit."""
 
-    def __new__(cls, arrays, search_state):
+    def __new__(cls, arrays, selected_lambdas=None, selected_omegas=None):
         result = super().__new__(cls, arrays)
+        result.selected_lambdas = selected_lambdas
+        result.selected_omegas = selected_omegas
+        return result
+
+
+class NestedCurveResult(CurveResult):
+    """Keep separate checkpoint history for backward corrections."""
+
+    def __new__(cls, arrays, search_state, **fits):
+        result = super().__new__(cls, arrays, **fits)
         result.search_state = search_state
         return result
 
@@ -35,7 +45,8 @@ class CachedSupportFitter:
 
     def __init__(self, Sigma, *, beta, max_iter, tol, zero_tol, max_restarts,
                  min_omega, omega_ref, n_jobs, random_seed, init_strategy,
-                 refine_after_fixed_omega, radius=DEFAULT_ADMM_RADIUS):
+                 refine_after_fixed_omega, radius=DEFAULT_ADMM_RADIUS,
+                 require_nonzero_diagonal=False):
         if n_jobs is not None and n_jobs < 1:
             raise ValueError("n_jobs must be positive or None.")
         if refine_after_fixed_omega and omega_ref is None:
@@ -50,6 +61,7 @@ class CachedSupportFitter:
         self.random_seed = 0 if random_seed is None else random_seed
         self.init_strategy = init_strategy
         self.radius = radius
+        self.require_nonzero_diagonal = require_nonzero_diagonal
         self.refine = refine_after_fixed_omega
         self.cache = {}
 
@@ -61,7 +73,7 @@ class CachedSupportFitter:
         omega = None if refine else self.omega_ref
         upper = self.omega_upper - 1e-6 if refine else self.omega_upper
         return (index, self.Sigma, mask, *self.settings, omega, upper,
-                self.radius, seed, self.init_strategy)
+                self.radius, self.require_nonzero_diagonal, seed, self.init_strategy)
 
     def _run(self, masks, refine=False):
         tasks = [self._task(index, mask, refine) for index, mask in enumerate(masks)]
@@ -98,7 +110,7 @@ class CachedSupportFitter:
 
 def compute_forward_backward_nested_curve(
     Sigma, allowed_edges, *, obj_tol, initial_curve_result=None,
-    save_callback=None, **fit_settings,
+    save_callback=None, store_fits=False, **fit_settings,
 ):
     """Correct endpoints, rebuild their prefixes, and resume forward expansion.
 
@@ -135,11 +147,17 @@ def compute_forward_backward_nested_curve(
         masks = [np.zeros((n, n), dtype=bool) if fit is None else fit.mask.copy() for fit in path]
         state = dict(version=1, complete=complete, corrections=corrections,
                      best_seen=[None if not np.isfinite(value) else float(value) for value in best_seen])
+        fits = {}
+        if store_fits:
+            fits = dict(
+                selected_lambdas=np.array([np.full((n, n), np.nan) if fit is None else fit.Lambda for fit in path]),
+                selected_omegas=np.array([np.nan if fit is None else fit.omega for fit in path]),
+            )
         return NestedCurveResult((
             np.arange(1, len(path) + 1), np.asarray(objectives),
             np.array([], dtype=int), np.array([], dtype=float),
             np.asarray(masks, dtype=bool), np.asarray([fit is not None for fit in path]),
-        ), state)
+        ), state, **fits)
 
     def checkpoint(path, complete=False):
         value = result(path, complete)
@@ -158,7 +176,9 @@ def compute_forward_backward_nested_curve(
         if state.get("complete"):
             if len(initial_curve_result[0]) != max_edges + 1:
                 raise ValueError("Completed search checkpoint must contain every dimension.")
-            return initial_curve_result
+            if not store_fits or initial_curve_result.selected_lambdas is not None:
+                return initial_curve_result
+            raise ValueError("Completed search checkpoint does not contain the fitted Lambdas.")
         path = []
         for index, (mask, objective) in enumerate(zip(initial_curve_result[4], initial_curve_result[1])):
             mask = validate_support_mask(mask, n, index, allowed_edges)

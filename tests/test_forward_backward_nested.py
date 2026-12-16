@@ -26,7 +26,7 @@ def landscape(monkeypatch):
         calls.append((edges, task[-2]))
         score = scores[edges]
         return index, mask, (None if not np.isfinite(score) else
-                             (np.zeros_like(sigma), .1, score))
+                             (np.eye(len(sigma)) * score, .1, score))
 
     monkeypatch.setattr(search, "solve_support_worker", worker)
     return scores, calls
@@ -54,7 +54,7 @@ def assert_nested(result):
 def test_correction_replaces_entire_prefix_and_caches_fits(landscape):
     scores, calls = landscape
     checkpoints = []
-    result = compute(save_callback=checkpoints.append)
+    result = compute(save_callback=checkpoints.append, store_fits=True)
     assert edges(result) == [(), (B,), (B, C), (A, B, C)]
     assert result[1].tolist() == [10., 2., .1, .01]
     assert result.search_state["corrections"] == 1
@@ -65,6 +65,8 @@ def test_correction_replaces_entire_prefix_and_caches_fits(landscape):
     assert edges(checkpoints[3]) == [(), (B,), (B, C)]
     for checkpoint in checkpoints:
         assert_nested(checkpoint)
+        np.testing.assert_array_equal(checkpoint.selected_lambdas[:, 0, 0], checkpoint[1])
+        np.testing.assert_array_equal(checkpoint.selected_omegas, np.full(len(checkpoint[0]), .1))
 
 
 def test_forward_keeps_existing_path(landscape):

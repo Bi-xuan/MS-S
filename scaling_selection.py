@@ -825,6 +825,7 @@ class FitSettings:
     min_omega: float = 0.0
     init_strategy: str = "halton"
     radius: float = DEFAULT_ADMM_RADIUS
+    require_nonzero_diagonal: bool = False
 
 
 @dataclass(frozen=True)
@@ -855,15 +856,19 @@ class BootstrapSelection:
     precision: float | None
     method: str = "plateau-bootstrap"
     nested: bool = True
+    candidate_source: str = "bounded-plateaus"
 
 
 def _fit(Sigma, mask, settings, *, bootstrap=False):
     options = asdict(settings)
     # Fixed omega is part of the generating model. Sampling may put the
     # empirical minimum eigenvalue below it; do not discard those draws.
-    upper = None if bootstrap and settings.omega_fixed is not None else (
-        float(np.linalg.eigvalsh(Sigma)[0]) - 1e-6
-    )
+    if bootstrap and settings.omega_fixed is not None:
+        upper = None
+    else:
+        upper = float(np.linalg.eigvalsh(Sigma)[0])
+        if settings.omega_fixed is None:
+            upper -= 1e-6
     result = solve_support_with_restarts(Sigma, mask, omega_upper=upper, **options)
     if result is None:
         raise ValueError("No finite feasible support refit; bootstrap selection aborted.")
@@ -895,7 +900,7 @@ def select_plateau_bootstrap(
     support_valid, num_samples, *, top_plateaus=3, bootstrap_replicates=199,
     alpha=0.05, seed=20260913, n_jobs=1, fit_settings=None,
     true_support=None, progress=None, nested=True,
-    require_monotonic_penalty=True,
+    require_monotonic_penalty=True, allow_endpoint_candidates=False,
 ):
     """Screen top log-width plateaus, then test adjacent descending dimensions.
 
@@ -909,6 +914,8 @@ def select_plateau_bootstrap(
     without requiring containment.
     Set require_monotonic_penalty=False for support-count weights whose
     penalties may decrease with dimension.
+    With allow_endpoint_candidates=True, use the path's endpoints when it
+    has no bounded plateaus. A path with one model needs no comparison.
     """
     if not isinstance(nested, (bool, np.bool_)):
         raise ValueError("nested must be a boolean.")
@@ -943,9 +950,16 @@ def select_plateau_bootstrap(
     path = build_dimension_path(dims, objectives, penalties,
                                 require_monotonic_penalty=require_monotonic_penalty)
     plateaus = tuple(ranked_plateaus(path)[:top_plateaus])
-    if not plateaus:
+    if plateaus:
+        candidate_source = "bounded-plateaus"
+        candidates = tuple(sorted((int(p.dimension) for p in plateaus), reverse=True))
+    elif allow_endpoint_candidates:
+        candidate_source = "path-endpoints"
+        candidates = tuple(sorted({int(path.dimensions[0]), int(path.dimensions[-1])}, reverse=True))
+        if progress:
+            progress(f"No bounded plateau. Considering penalty-path dimensions {candidates}.")
+    else:
         raise ValueError("At least one bounded plateau is required for bootstrap selection.")
-    candidates = tuple(sorted((int(p.dimension) for p in plateaus), reverse=True))
     indices = {int(d): i for i, d in enumerate(dims)}
     for d in candidates:
         i = indices[d]
@@ -1013,5 +1027,5 @@ def select_plateau_bootstrap(
     return BootstrapSelection(
         selected, candidates, plateaus, tuple(comparisons), edges, top_plateaus,
         bootstrap_replicates, float(alpha), int(seed), int(num_samples), settings, precision,
-        nested=bool(nested),
+        nested=bool(nested), candidate_source=candidate_source,
     )
