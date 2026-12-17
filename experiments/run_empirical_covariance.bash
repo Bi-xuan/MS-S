@@ -20,8 +20,8 @@ Usage: run_empirical_covariance.bash COVARIANCE NUM_SAMPLES [PRIOR_KNOWLEDGE]
   OUTPUT_ROOT sets the parent of the new run directory.
   PYTHON and N_JOBS select the interpreter and worker count.
   OMEGA_REF overrides the default fixed KAPPA * smallest covariance eigenvalue
-  (KAPPA defaults to 0.93). ADMM_BETA, ADMM_RADIUS, ADMM_MAX_ITER, and
-  MAX_RESTARTS configure the support fits.
+  (KAPPA defaults to 0.93). ADMM_BETA defaults to 1 and also accepts auto.
+  ADMM_RADIUS, ADMM_MAX_ITER, and MAX_RESTARTS configure the support fits.
   TOP_PLATEAUS, BOOTSTRAP_REPLICATES, BOOTSTRAP_ALPHA, BOOTSTRAP_SEED,
   and OBJECTIVE_FLOOR configure the Plateau Bootstrap.
   If the penalty path has no bounded plateau, compare its endpoints.
@@ -60,7 +60,7 @@ SELECTION_PATH="${RUN_DIR}/selection_plateau_bootstrap.json"
 fit_options=(
     --output "${CURVE_PATH}" --search-option "${SEARCH_OPTION}" --n-jobs "${N_JOBS}"
     --max-restarts "${MAX_RESTARTS:-10}" --max-iter "${ADMM_MAX_ITER:-800}"
-    --radius "${ADMM_RADIUS:-3.75}" --beta "${ADMM_BETA:-auto}" --kappa "${KAPPA:-0.93}"
+    --radius "${ADMM_RADIUS:-3.75}" --beta "${ADMM_BETA:-1}" --kappa "${KAPPA:-0.93}"
 )
 if (( $# == 3 )); then
     fit_options+=(--prior-knowledge "$3")
