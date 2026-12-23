@@ -64,3 +64,44 @@ def test_required_diagonal_survives_thresholding(monkeypatch):
 
     np.testing.assert_array_equal(fitted, np.diag([small, .4]))
     assert obj == pytest.approx(frobenius_objective(Sigma, fitted, omega))
+
+
+@pytest.mark.parametrize("rejected", [1.01, 1.0, 1.0 - admm.STABILITY_MARGIN])
+def test_admm_selects_stable_restart_even_with_higher_objective(monkeypatch, rejected):
+    updates = iter([rejected, rejected, .5, .5])
+    monkeypatch.setattr(admm, "solve_on_support", lambda *args: np.array([[next(updates)]]))
+
+    Lambda, omega = admm.admm_solve(
+        np.eye(1), np.eye(1, dtype=bool), beta=1., max_iter=1,
+        max_restarts=2, omega_fixed=0.,
+    )
+
+    np.testing.assert_array_equal(Lambda, [[.5]])
+    assert omega == 0.
+    assert frobenius_objective(np.eye(1), Lambda, omega) > (1. - rejected**2)**2
+
+
+def test_admm_reports_failure_when_every_restart_is_unstable(monkeypatch):
+    monkeypatch.setattr(admm, "solve_on_support", lambda *args: np.array([[1.01]]))
+
+    Lambda, omega = admm.admm_solve(
+        np.eye(1), np.eye(1, dtype=bool), beta=1., max_iter=1,
+        max_restarts=2, omega_fixed=0.,
+    )
+
+    assert np.all(np.isnan(Lambda))
+    assert np.isnan(omega)
+
+
+def test_support_search_rechecks_stability_after_thresholding(monkeypatch):
+    candidate = np.array([[1.0001, .1], [-.0002, .9]])
+    assert admm.is_stable_lambda(candidate)
+    assert not admm.is_stable_lambda(admm.threshold_lambda(candidate, ZERO_TOL))
+    monkeypatch.setattr(support_search, "admm_solve", lambda *args, **kwargs: (candidate, .5))
+
+    result = support_search.solve_support_with_restarts(
+        np.eye(2), np.ones((2, 2), dtype=bool), beta=1., max_iter=1,
+        tol=1e-7, zero_tol=ZERO_TOL, max_restarts=1, min_omega=0.,
+    )
+
+    assert result is None

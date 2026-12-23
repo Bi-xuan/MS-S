@@ -6,7 +6,7 @@ from math import comb
 
 import numpy as np
 
-from admm import DEFAULT_ADMM_RADIUS, DEFAULT_ADMM_TOL, admm_solve, threshold_lambda
+from admm import DEFAULT_ADMM_RADIUS, DEFAULT_ADMM_TOL, admm_solve, is_stable_lambda, threshold_lambda
 from objective import frobenius_objective
 from supports.common import (
     off_diagonal_edges, support_mask_from_edges, upper_triangular_edges,
@@ -149,7 +149,7 @@ def solve_support_with_restarts(
             np.fill_diagonal(Lambda_thr, diagonal)
         obj = frobenius_objective(Sigma, Lambda_thr, omega)
 
-        if not is_finite_candidate(Lambda_thr, omega, obj):
+        if not is_finite_candidate(Lambda_thr, omega, obj) or not is_stable_lambda(Lambda_thr):
             continue
 
         if not satisfies_hard_constraints(

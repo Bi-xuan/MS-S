@@ -9,6 +9,7 @@ from objective import omega_matrix
 DEFAULT_OMEGA_STAR = 0.1
 DEFAULT_ADMM_RADIUS = 3.75
 DEFAULT_ADMM_TOL = 1e-7
+STABILITY_MARGIN = 1e-8
 
 
 def parse_args(argv=None):
@@ -109,6 +110,16 @@ def lambda_star_spectral_radius(Lambda_star):
     return np.max(np.abs(np.linalg.eigvals(Lambda_star)))
 
 
+def is_stable_lambda(Lambda):
+    """Require a spectral radius strictly below one, with a numeric margin."""
+    if not np.all(np.isfinite(Lambda)):
+        return False
+    try:
+        return lambda_star_spectral_radius(Lambda) < 1.0 - STABILITY_MARGIN
+    except np.linalg.LinAlgError:
+        return False
+
+
 def sample_lambda_star_from_mask(mask, target_spectral_radius=0.5, seed=0):
     if target_spectral_radius >= 1.0:
         raise ValueError("target_spectral_radius must be smaller than 1.")
@@ -199,6 +210,8 @@ def admm_solve(
     and the updated Lambda_1 has exactly support_mask after thresholding at
     zero_tol.
     Finite iterates at the iteration limit are still eligible for scoring.
+    Only stable final iterates (spectral radius < 1 - STABILITY_MARGIN) are
+    eligible, regardless of how the restart stopped.
 
     If provided, stop_when(iteration, L1, L2, previous_L2, omega, beta)
     replaces the default stopping rule. The callback receives read-only inputs
@@ -294,7 +307,7 @@ def admm_solve(
             ):
                 break
 
-        if not failed and is_finite_state(L1, L2, alpha, omega):
+        if not failed and is_finite_state(L1, L2, alpha, omega) and is_stable_lambda(L1):
             residual = Sigma - L1.T @ Sigma @ L1 - omega * identity
             obj = np.linalg.norm(residual, 'fro') ** 2
             if np.isfinite(obj) and obj < best_obj:
