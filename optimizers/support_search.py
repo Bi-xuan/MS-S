@@ -23,18 +23,45 @@ PRESELECT_DIRECTION_POLICIES = ("directed", "both_per_pair")
 SUPPORT_SCOPES = ("all", "upper")
 
 
-def resolve_omega_ref(Sigma_hat, omega_ref=None, fit_omega_ref=False, kappa=0.93):
+def resolve_omega_ref(Sigma_hat, omega_ref=None, fit_omega_ref=False, kappa=0.93,
+                      omega_form="unified"):
     """Return the fixed reference, or None when omega is fitted by ADMM."""
     if fit_omega_ref:
         if omega_ref is not None:
             raise ValueError("fit_omega_ref=True requires omega_ref=None.")
         if not np.isfinite(kappa) or not (0.0 < kappa <= 1.0):
             raise ValueError("kappa must be finite and in (0, 1].")
-        omega_ref = float(kappa * np.linalg.eigvalsh(Sigma_hat)[0])
+        if omega_form == "different":
+            variances = np.diag(Sigma_hat)
+            if np.any(variances <= 0):
+                raise ValueError("Different noise variances require positive marginal variances.")
+            scales = np.sqrt(variances)
+            correlation = Sigma_hat / np.outer(scales, scales)
+            omega_ref = kappa * np.linalg.eigvalsh(correlation)[0] * variances
+        elif omega_form == "unified":
+            omega_ref = float(kappa * np.linalg.eigvalsh(Sigma_hat)[0])
+        else:
+            raise ValueError("omega_form must be unified or different.")
 
-    if omega_ref is not None and (not np.isfinite(omega_ref) or omega_ref < 0.0):
-        raise ValueError("omega_ref must be finite and nonnegative.")
+    if omega_ref is not None:
+        omega_ref = np.asarray(omega_ref, dtype=float)
+        if omega_ref.ndim != 0 and omega_ref.shape != (len(Sigma_hat),):
+            raise ValueError("omega_ref must be a scalar or a vector of length n.")
+        if not np.all(np.isfinite(omega_ref)) or np.any(omega_ref < 0.0):
+            raise ValueError("omega_ref must be finite and nonnegative.")
+        if omega_ref.ndim == 0:
+            omega_ref = float(omega_ref)
     return omega_ref
+
+
+def diagonal_omega_is_feasible(Sigma, omega):
+    """Check diag(omega) <= Sigma in correlation coordinates."""
+    variances = np.diag(Sigma)
+    if np.any(variances <= 0):
+        return False
+    scales = np.sqrt(variances)
+    difference = Sigma / np.outer(scales, scales) - np.diag(omega / variances)
+    return np.linalg.eigvalsh(difference)[0] >= -1e-12
 
 
 def support_edges_from_mask(mask):
@@ -50,7 +77,7 @@ def support_edges_from_mask(mask):
 def is_finite_candidate(Lambda, omega, obj):
     return (
         np.all(np.isfinite(Lambda))
-        and np.isfinite(omega)
+        and np.all(np.isfinite(omega))
         and np.isfinite(obj)
     )
 
@@ -60,10 +87,10 @@ def satisfies_hard_constraints(
     min_omega,
     omega_upper=None,
 ):
-    if omega < min_omega:
+    if np.any(np.asarray(omega) < min_omega):
         return False
 
-    if omega_upper is not None and omega > omega_upper:
+    if omega_upper is not None and np.any(np.asarray(omega) > omega_upper):
         return False
 
     return True
@@ -75,7 +102,7 @@ def print_optimization_result(Lambda, omega, obj):
         return
 
     print(f"Best objective: {obj:.6f}")
-    print(f"Best omega:     {omega:.6f}")
+    print(f"Best omega:     {omega:.6f}" if np.ndim(omega) == 0 else f"Best omega:     {omega}")
     print(f"Best Lambda:\n{Lambda}")
 
 
@@ -93,10 +120,11 @@ def solve_support_with_restarts(
     init_strategy="halton",
     radius=DEFAULT_ADMM_RADIUS,
     require_nonzero_diagonal=False,
+    warm_start_lambda=None,
 ):
     runs = []
 
-    for restart_index in range(max_restarts):
+    for restart_index in range(max_restarts + (warm_start_lambda is not None)):
         Lambda, omega = admm_solve(
             Sigma,
             mask,
@@ -110,6 +138,7 @@ def solve_support_with_restarts(
             init_offset=restart_index,
             radius=radius,
             zero_tol=zero_tol,
+            initial_lambda=warm_start_lambda if restart_index == max_restarts else None,
         )
         Lambda_thr = threshold_lambda(Lambda, zero_tol)
         if require_nonzero_diagonal:
@@ -153,6 +182,7 @@ def solve_support_worker(task):
         omega_upper,
         radius,
         require_nonzero_diagonal,
+        warm_start_lambda,
         seed,
         init_strategy,
     ) = task
@@ -174,6 +204,7 @@ def solve_support_worker(task):
         init_strategy=init_strategy,
         radius=radius,
         require_nonzero_diagonal=require_nonzero_diagonal,
+        warm_start_lambda=warm_start_lambda,
     )
 
     return support_index, mask, result
@@ -321,6 +352,7 @@ def rank_preselected_edges(
                 omega_upper,
                 radius,
                 require_nonzero_diagonal,
+                None,
                 None if random_seed is None else random_seed + edge_index,
                 init_strategy,
             )
@@ -381,6 +413,7 @@ def optimize_lambda(
     kappa=0.93,
     radius=DEFAULT_ADMM_RADIUS,
     require_nonzero_diagonal=False,
+    warm_start_lambda=None,
 ):
     """
     Optimize Lambda over a support iterator.
@@ -411,8 +444,11 @@ def optimize_lambda(
     n_edge = D_m - 1
     lambda_min_sigma = np.min(np.linalg.eigvalsh(Sigma))
     omega_ref = resolve_omega_ref(Sigma, omega_ref, fit_omega_ref, kappa)
+    diagonal_omega = np.ndim(omega_ref) == 1
     free_omega_upper = lambda_min_sigma - omega_upper_gap
     omega_upper = lambda_min_sigma if omega_ref is not None else free_omega_upper
+    if diagonal_omega:
+        omega_upper = None
     validate_preselect_direction_policy(preselect_direction_policy)
     validate_support_scope(support_scope)
 
@@ -446,10 +482,16 @@ def optimize_lambda(
             "with omega_ref=None."
         )
 
-    if omega_upper < min_omega:
+    if diagonal_omega and refine_after_fixed_omega:
+        raise ValueError("omega refinement requires a scalar reference.")
+
+    if omega_upper is not None and omega_upper < min_omega:
         return result_tuple(None, None, np.inf)
 
-    if omega_ref is not None and omega_ref > lambda_min_sigma:
+    if diagonal_omega and not diagonal_omega_is_feasible(Sigma, omega_ref):
+        return result_tuple(None, None, np.inf)
+
+    if not diagonal_omega and omega_ref is not None and omega_ref > lambda_min_sigma:
         return result_tuple(None, None, np.inf)
 
     if refine_after_fixed_omega and free_omega_upper < min_omega:
@@ -567,6 +609,7 @@ def optimize_lambda(
                 omega_upper,
                 radius,
                 require_nonzero_diagonal,
+                warm_start_lambda,
                 None if random_seed is None else random_seed + support_index,
                 init_strategy,
             )

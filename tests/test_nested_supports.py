@@ -46,6 +46,25 @@ def test_default_nested_path_differs_from_unrestricted_minima(scored_supports):
     assert independent[1][2] == .1
 
 
+def test_forward_warm_start_adds_the_preceding_fit_to_every_candidate(monkeypatch):
+    starts = {}
+
+    def solve(sigma, mask, *, initial_lambda, init_offset, **kwargs):
+        edges = tuple(search.support_edges_from_mask(mask))
+        starts.setdefault(edges, []).append((init_offset, initial_lambda))
+        return np.eye(len(sigma)) * .5, .5
+
+    monkeypatch.setattr(search, "admm_solve", solve)
+    result = curve.compute_objective_curve(np.eye(3), preselect_edges=[A, B],
+                                           warm_start=True, max_restarts=10)
+    assert len(starts) == 4
+    for edges, calls in starts.items():
+        assert [offset for offset, _ in calls] == list(range(10 + bool(edges)))
+        assert all(start is None for _, start in calls[:10])
+        if edges:
+            np.testing.assert_array_equal(calls[-1][1], result.selected_lambdas[len(edges) - 1])
+
+
 def test_greedy_selects_independent_minima(scored_supports):
     result = curve.compute_objective_curve(
         np.eye(3), support_scope="upper", search_option="greedy",

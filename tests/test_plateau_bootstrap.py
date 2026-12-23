@@ -157,6 +157,32 @@ def test_both_fixed_masks_refit_same_sample_and_preserve_signed_gain(monkeypatch
     assert all(c[2]["omega_upper"] is None and c[2]["omega_fixed"] == 1 for c in calls)
 
 
+def test_warm_start_bootstrap_refits_the_preceding_masks_on_each_draw(monkeypatch, curve):
+    masks = curve["support_masks"][:4]
+    saved = np.array([np.eye(3) * (.5 + i / 100) for i in range(5)])
+    draw_calls = []
+
+    def fit(sigma, mask, settings, *, bootstrap=False, warm_start_lambda=None):
+        index = int(mask.sum()) - 3
+        if bootstrap:
+            if index:
+                np.testing.assert_array_equal(warm_start_lambda, np.eye(3) * (.2 + (index - 1) / 100))
+            else:
+                assert warm_start_lambda is None
+                draw_calls.append([])
+            draw_calls[-1].append(index)
+            return np.eye(3) * (.2 + index / 100), 1., curve["raw_objectives"][index]
+        np.testing.assert_array_equal(warm_start_lambda, saved[index - 1])
+        return saved[index], 1., curve["raw_objectives"][index]
+
+    monkeypatch.setattr(bootstrap, "_fit", fit)
+    result = bootstrap.select_plateau_bootstrap(
+        **curve, bootstrap_replicates=2, top_plateaus=2, warm_start_lambdas=saved,
+    )
+    assert result.warm_start
+    assert draw_calls == [list(range(len(masks)))] * 2
+
+
 def test_stationary_covariance_orientation_and_unstable_null():
     lam = np.array([[.2, .4], [0., -.3]])
     sigma, _ = bootstrap._null_covariance((lam, .7, 0.))

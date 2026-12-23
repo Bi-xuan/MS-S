@@ -20,7 +20,8 @@ from scipy.linalg import solve_discrete_lyapunov
 from scipy.stats import wishart
 
 from admm import DEFAULT_ADMM_RADIUS
-from optimizers.support_search import solve_support_with_restarts
+from objective import omega_matrix
+from optimizers.support_search import diagonal_omega_is_feasible, solve_support_with_restarts
 from supports.common import off_diagonal_edges, validate_support_mask
 
 
@@ -816,7 +817,7 @@ def select_minimal_scale(
 class FitSettings:
     """Settings of the final fit on each selected model mask."""
 
-    omega_fixed: float | None = 1.0
+    omega_fixed: float | list[float] | None = 1.0
     beta: float | None = None
     max_iter: int = 800
     tol: float = 1e-7
@@ -857,19 +858,26 @@ class BootstrapSelection:
     method: str = "plateau-bootstrap"
     nested: bool = True
     candidate_source: str = "bounded-plateaus"
+    warm_start: bool = False
 
 
-def _fit(Sigma, mask, settings, *, bootstrap=False):
+def _fit(Sigma, mask, settings, *, bootstrap=False, warm_start_lambda=None):
     options = asdict(settings)
     # Fixed omega is part of the generating model. Sampling may put the
     # empirical minimum eigenvalue below it; do not discard those draws.
     if bootstrap and settings.omega_fixed is not None:
         upper = None
+    elif np.ndim(settings.omega_fixed) == 1:
+        if not diagonal_omega_is_feasible(Sigma, np.asarray(settings.omega_fixed)):
+            raise ValueError("The fixed noise covariance exceeds the supplied covariance.")
+        upper = None
     else:
         upper = float(np.linalg.eigvalsh(Sigma)[0])
         if settings.omega_fixed is None:
             upper -= 1e-6
-    result = solve_support_with_restarts(Sigma, mask, omega_upper=upper, **options)
+    result = solve_support_with_restarts(
+        Sigma, mask, omega_upper=upper, warm_start_lambda=warm_start_lambda, **options,
+    )
     if result is None:
         raise ValueError("No finite feasible support refit; bootstrap selection aborted.")
     return result
@@ -882,12 +890,24 @@ def _bootstrap_gain(task):
     return float(small_fit[2] - large_fit[2])
 
 
+def _warm_start_bootstrap_gain(task):
+    Sigma, masks, smaller_index, settings = task
+    previous = None
+    for index, mask in enumerate(masks):
+        Lambda, _, objective = _fit(Sigma, mask, settings, bootstrap=True, warm_start_lambda=previous)
+        if index == smaller_index:
+            small_objective = objective
+        previous = Lambda
+    return float(small_objective - objective)
+
+
 def _null_covariance(fit):
     Lambda, omega, _ = fit
     radius = float(np.max(np.abs(np.linalg.eigvals(Lambda))))
-    if not np.isfinite(radius) or radius >= 1 or not np.isfinite(omega) or omega <= 0:
+    if (not np.isfinite(radius) or radius >= 1
+            or not np.all(np.isfinite(omega)) or np.any(np.asarray(omega) <= 0)):
         raise ValueError("The smaller fit must have positive omega and spectral radius < 1.")
-    Sigma = solve_discrete_lyapunov(Lambda.T, omega * np.eye(len(Lambda)))
+    Sigma = solve_discrete_lyapunov(Lambda.T, omega_matrix(omega, len(Lambda)))
     Sigma = (Sigma + Sigma.T) / 2
     if not np.all(np.isfinite(Sigma)):
         raise ValueError("The smaller fit has no finite stationary covariance.")
@@ -901,6 +921,7 @@ def select_plateau_bootstrap(
     alpha=0.05, seed=20260913, n_jobs=1, fit_settings=None,
     true_support=None, progress=None, nested=True,
     require_monotonic_penalty=True, allow_endpoint_candidates=False,
+    warm_start_lambdas=None,
 ):
     """Screen top log-width plateaus, then test adjacent descending dimensions.
 
@@ -916,6 +937,8 @@ def select_plateau_bootstrap(
     penalties may decrease with dimension.
     With allow_endpoint_candidates=True, use the path's endpoints when it
     has no bounded plateaus. A path with one model needs no comparison.
+    With warm_start_lambdas, replay the fixed nested support prefix in each
+    draw so each fit also starts from its predecessor fitted on that draw.
     """
     if not isinstance(nested, (bool, np.bool_)):
         raise ValueError("nested must be a boolean.")
@@ -947,6 +970,12 @@ def select_plateau_bootstrap(
     raw = np.asarray(raw_objectives, dtype=float)
     if masks.shape != (len(dims), n, n) or valid.shape != dims.shape or raw.shape != dims.shape:
         raise ValueError("Support masks, validity flags and raw objectives must match dimensions.")
+    warm_start = warm_start_lambdas is not None
+    if warm_start:
+        warm_start_lambdas = np.asarray(warm_start_lambdas, dtype=float)
+        if (not nested or warm_start_lambdas.shape != masks.shape
+                or not np.array_equal(dims, np.arange(1, len(dims) + 1))):
+            raise ValueError("Warm-start bootstrap requires fitted Lambdas for the nested dimension path from D_m=1.")
     path = build_dimension_path(dims, objectives, penalties,
                                 require_monotonic_penalty=require_monotonic_penalty)
     plateaus = tuple(ranked_plateaus(path)[:top_plateaus])
@@ -966,6 +995,13 @@ def select_plateau_bootstrap(
         if not valid[i] or not np.isfinite(raw[i]):
             raise ValueError(f"Missing valid support/objective at dimension {d}.")
         validate_support_mask(masks[i], n, d - 1, off_diagonal_edges(n))
+    if warm_start:
+        count = indices[candidates[0]] + 1
+        if (not np.all(valid[:count]) or not np.all(np.isfinite(warm_start_lambdas[:count]))
+                or np.any(masks[:count - 1] & ~masks[1:count])):
+            raise ValueError("Warm-start bootstrap requires a valid nested prefix through the candidates.")
+        for i, mask in enumerate(masks[:count]):
+            validate_support_mask(mask, n, i, off_diagonal_edges(n))
     if nested:
         for larger, smaller in zip(candidates, candidates[1:]):
             if np.any(masks[indices[smaller]] & ~masks[indices[larger]]):
@@ -981,7 +1017,9 @@ def select_plateau_bootstrap(
             progress(f"Bootstrap comparison D_m={larger} versus {smaller} ({bootstrap_replicates} replicates)")
         for d in (smaller, larger):
             if d not in fits:
-                fits[d] = _fit(Sigma, masks[indices[d]], settings)
+                i = indices[d]
+                warm_options = {"warm_start_lambda": warm_start_lambdas[i - 1]} if warm_start and i else {}
+                fits[d] = _fit(Sigma, masks[i], settings, **warm_options)
                 if not np.isclose(fits[d][2], raw[indices[d]], rtol=1e-5, atol=1e-10):
                     raise ValueError(
                         f"Refitted objective at D_m={d} differs from the saved curve; "
@@ -997,12 +1035,17 @@ def select_plateau_bootstrap(
         else:
             x = rng.multivariate_normal(np.zeros(n), null_sigma, size=(bootstrap_replicates, num_samples))
             samples = x.swapaxes(-1, -2) @ x / num_samples
-        tasks = [(s, masks[indices[smaller]], masks[indices[larger]], settings) for s in samples]
+        if warm_start:
+            gain = _warm_start_bootstrap_gain
+            tasks = [(s, masks[:indices[larger] + 1], indices[smaller], settings) for s in samples]
+        else:
+            gain = _bootstrap_gain
+            tasks = [(s, masks[indices[smaller]], masks[indices[larger]], settings) for s in samples]
         if n_jobs == 1:
-            gains = tuple(map(_bootstrap_gain, tasks))
+            gains = tuple(map(gain, tasks))
         else:
             with ProcessPoolExecutor(max_workers=n_jobs) as executor:
-                gains = tuple(executor.map(_bootstrap_gain, tasks))
+                gains = tuple(executor.map(gain, tasks))
         exceedances = int(np.count_nonzero(np.asarray(gains) >= observed))
         p_value = (1 + exceedances) / (bootstrap_replicates + 1)
         retain = p_value < alpha
@@ -1027,5 +1070,5 @@ def select_plateau_bootstrap(
     return BootstrapSelection(
         selected, candidates, plateaus, tuple(comparisons), edges, top_plateaus,
         bootstrap_replicates, float(alpha), int(seed), int(num_samples), settings, precision,
-        nested=bool(nested), candidate_source=candidate_source,
+        nested=bool(nested), candidate_source=candidate_source, warm_start=warm_start,
     )

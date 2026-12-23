@@ -2,9 +2,20 @@
 
 import numpy as np
 
+
+def omega_matrix(omega, n):
+    """Construct the diagonal noise covariance from a scalar or n variances."""
+    omega = np.asarray(omega, dtype=float)
+    if omega.ndim == 0:
+        return omega * np.eye(n)
+    if omega.shape != (n,):
+        raise ValueError("omega must be a scalar or a vector of length n.")
+    return np.diag(omega)
+
+
 def frobenius_objective(Sigma, Lambda, omega):
     n = Sigma.shape[0]
-    residual = Sigma - Lambda.T @ Sigma @ Lambda - omega * np.eye(n)
+    residual = Sigma - Lambda.T @ Sigma @ Lambda - omega_matrix(omega, n)
     return np.linalg.norm(residual, 'fro') ** 2
 
 

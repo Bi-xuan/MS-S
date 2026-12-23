@@ -17,7 +17,9 @@ from experiments.compute_objective_curve import (
     parse_admm_beta,
 )
 from optimizers.nested_search import SEARCH_OPTIONS, NestedCurveResult
-from optimizers.support_search import resolve_omega_ref, support_edges_from_mask
+from optimizers.support_search import (
+    diagonal_omega_is_feasible, resolve_omega_ref, support_edges_from_mask,
+)
 from scaling_selection import FitSettings
 
 
@@ -59,8 +61,16 @@ def run(args):
     min_eigenvalue = float(np.linalg.eigvalsh(Sigma)[0])
     if min_eigenvalue <= 0:
         raise ValueError("The covariance must be positive definite for a positive fixed omega.")
-    omega_ref = resolve_omega_ref(Sigma, args.omega_ref, args.omega_ref is None, args.kappa)
-    if not 0 < omega_ref <= min_eigenvalue:
+    if args.omega_form == "different" and args.omega_ref is not None:
+        raise ValueError("OMEGA_REF is a scalar override for OMEGA_FORM=unified.")
+    omega_ref = resolve_omega_ref(
+        Sigma, args.omega_ref, args.omega_ref is None, args.kappa,
+        omega_form=args.omega_form,
+    )
+    if args.omega_form == "different":
+        if np.any(omega_ref <= 0) or not diagonal_omega_is_feasible(Sigma, omega_ref):
+            raise ValueError("The noise variances must be positive with diag(omega) <= Sigma.")
+    elif not 0 < omega_ref <= min_eigenvalue:
         raise ValueError("OMEGA_REF must be positive and at most the covariance's smallest eigenvalue.")
 
     prior = np.ones(Sigma.shape, dtype=bool)
@@ -73,13 +83,16 @@ def run(args):
     allowed_edges = support_edges_from_mask(prior)
     nested = args.search_option != "greedy"
     settings = FitSettings(
-        omega_fixed=omega_ref, beta=args.beta, max_iter=args.max_iter,
+        omega_fixed=np.asarray(omega_ref).tolist(), beta=args.beta, max_iter=args.max_iter,
         max_restarts=args.max_restarts, radius=args.radius, require_nonzero_diagonal=True,
     )
     print(f"Covariance: {args.covariance} ({n} x {n}, {args.num_samples} samples)")
     print(f"Prior knowledge: {args.prior_knowledge or 'all positions'}")
     print(f"Search: {args.search_option}, {len(allowed_edges)} allowed off-diagonal entries, {args.n_jobs} workers")
+    print(f"Omega form: {args.omega_form}")
     print(f"ADMM settings: {asdict(settings)}")
+    if args.warm_start:
+        print("ADMM adds the preceding dimension's fit to the Halton starts after D_m=1.")
 
     def save_curve(result):
         dims, objectives, fallback_dims, fallback_objectives, masks, valid = result
@@ -89,9 +102,11 @@ def run(args):
             args.output, curve_type="empirical_covariance", n=n, Sigma=Sigma,
             num_samples=args.num_samples, prior_knowledge_mask=prior,
             preselected_edges=np.asarray(allowed_edges, dtype=int).reshape(-1, 2),
-            omega_ref=omega_ref, kappa=args.kappa, fit_omega_ref=args.omega_ref is None,
+            omega_ref=omega_ref, omega_form=args.omega_form, kappa=args.kappa,
+            fit_omega_ref=args.omega_ref is None,
             fit_settings_json=json.dumps(asdict(settings), sort_keys=True),
             support_scope="all", nested_supports=nested, search_option=args.search_option,
+            warm_start=args.warm_start,
             d_m_values=dims, objective_values=objectives, selected_support_masks=masks,
             selected_support_valid=valid, fallback_d_m_values=fallback_dims,
             fallback_objective_values=fallback_objectives,
@@ -106,7 +121,7 @@ def run(args):
         max_restarts=settings.max_restarts, min_omega=settings.min_omega,
         init_strategy=settings.init_strategy, radius=settings.radius,
         require_nonzero_diagonal=settings.require_nonzero_diagonal, store_fits=True,
-        save_callback=save_curve,
+        save_callback=save_curve, warm_start=args.warm_start,
     )
     print(f"Saved {np.count_nonzero(result[5])}/{len(result[0])} valid fits to {args.output}")
 
@@ -121,9 +136,12 @@ def main():
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--max-iter", type=int, default=800)
     parser.add_argument("--max-restarts", type=int, default=10)
+    parser.add_argument("--warm-start", action="store_true")
     parser.add_argument("--radius", type=float, default=3.75)
     parser.add_argument("--beta", type=parse_admm_beta, default="auto")
     parser.add_argument("--omega-ref", type=float)
+    parser.add_argument("--omega-form", choices=("unified", "different"), default="different",
+                        help="Shared variance or variances proportional to the covariance diagonal.")
     parser.add_argument("--kappa", type=float, default=0.93)
     args = parser.parse_args()
     try:

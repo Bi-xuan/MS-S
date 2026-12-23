@@ -3,6 +3,8 @@
 import argparse
 import numpy as np
 
+from objective import omega_matrix
+
 
 DEFAULT_OMEGA_STAR = 0.1
 DEFAULT_ADMM_RADIUS = 3.75
@@ -88,7 +90,7 @@ def update_omega(Sigma, Lambda, omega_upper=None):
 
 
 def covariance_from_lambda_star(Lambda_star, omega):
-    if omega < 0.0:
+    if np.any(np.asarray(omega) < 0.0):
         raise ValueError("omega must be nonnegative.")
     if lambda_star_spectral_radius(Lambda_star) >= 1.0:
         raise ValueError(
@@ -97,7 +99,7 @@ def covariance_from_lambda_star(Lambda_star, omega):
 
     n = Lambda_star.shape[0]
     system_matrix = np.eye(n * n) - np.kron(Lambda_star.T, Lambda_star.T)
-    rhs = (omega * np.eye(n)).reshape(-1, order="F")
+    rhs = omega_matrix(omega, n).reshape(-1, order="F")
     sigma_vec = np.linalg.solve(system_matrix, rhs)
     Sigma = sigma_vec.reshape((n, n), order="F")
     return 0.5 * (Sigma + Sigma.T)
@@ -154,7 +156,7 @@ def fixed_omega_admm_beta(Sigma, omega, radius=DEFAULT_ADMM_RADIUS):
         raise ValueError("ADMM radius must be finite and positive.")
 
     sigma_norm = np.linalg.norm(Sigma, ord=2)
-    residual_norm = np.linalg.norm(Sigma - omega * np.eye(len(Sigma)), ord=2)
+    residual_norm = np.linalg.norm(Sigma - omega_matrix(omega, len(Sigma)), ord=2)
     lipschitz_bound = 6.0 * sigma_norm**2 * radius**2 + 2.0 * sigma_norm * residual_norm
     return float(1.1 * max(1.0, 3.0 * lipschitz_bound))
 
@@ -186,8 +188,11 @@ def admm_solve(
     consensus_tol=1e-6,
     zero_tol=1e-5,
     stop_when=None,
+    initial_lambda=None,
 ):
     """Fit a support with automatic beta for fixed omega unless explicitly supplied.
+
+    A fixed omega can be a scalar or one variance per feature.
 
     Stop early when Lambda_1 changes by less than tol, the previous Lambda_1
     and Lambda_2 differ by less than consensus_tol (both in Frobenius norm),
@@ -198,13 +203,24 @@ def admm_solve(
     If provided, stop_when(iteration, L1, L2, previous_L2, omega, beta)
     replaces the default stopping rule. The callback receives read-only inputs
     by convention and the iteration count starts at one for each restart.
+    A supplied initial_lambda replaces the first restart's initialization.
     """
-    if omega_fixed is not None and omega_fixed < 0.0:
-        raise ValueError("omega_fixed must be nonnegative.")
+    n = Sigma.shape[0]
+    if omega_fixed is not None:
+        omega_fixed = np.asarray(omega_fixed, dtype=float)
+        if not np.all(np.isfinite(omega_fixed)) or np.any(omega_fixed < 0.0):
+            raise ValueError("omega_fixed must be finite and nonnegative.")
+        omega_matrix(omega_fixed, n)  # Validate scalar or vector shape.
+        if omega_fixed.ndim == 0:
+            omega_fixed = float(omega_fixed)
     if omega_upper is not None and omega_upper < 0.0:
         raise ValueError("omega_upper must be nonnegative.")
 
-    n = Sigma.shape[0]
+    if initial_lambda is not None:
+        initial_lambda = np.asarray(initial_lambda, dtype=float)
+        if initial_lambda.shape != (n, n) or not np.all(np.isfinite(initial_lambda)):
+            raise ValueError("initial_lambda must be a finite matrix matching Sigma.")
+        initial_lambda = impose_support(initial_lambda, support_mask)
     identity = np.eye(n)
     if beta is None:
         beta = 1.0 if omega_fixed is None else fixed_omega_admm_beta(Sigma, omega_fixed, radius)
@@ -218,12 +234,15 @@ def admm_solve(
 
     for restart_index in range(max_restarts):
         # Initialize
-        L1, L2 = initialize_admm_state(
-            n,
-            support_mask,
-            init_offset + restart_index,
-            init_strategy,
-        )
+        if restart_index == 0 and initial_lambda is not None:
+            L1, L2 = initial_lambda.copy(), initial_lambda.copy()
+        else:
+            L1, L2 = initialize_admm_state(
+                n,
+                support_mask,
+                init_offset + restart_index,
+                init_strategy,
+            )
         alpha = np.zeros((n, n))
         omega = 0.0 if omega_fixed is None else omega_fixed
         failed = False
@@ -233,6 +252,7 @@ def admm_solve(
             L2_prev = L2
 
             try:
+                # Multiplication by the identity forms either diagonal noise covariance.
                 target = Sigma - omega * identity
                 # Update Lambda_1
                 SL2 = Sigma @ L2
@@ -286,7 +306,7 @@ def admm_solve(
         return best_Lambda, best_omega
 
     nan_matrix = np.full((n, n), np.nan)
-    return nan_matrix, np.nan
+    return nan_matrix, np.full(n, np.nan) if np.ndim(omega_fixed) else np.nan
 
 # Example usage and test case
 if __name__ == "__main__":

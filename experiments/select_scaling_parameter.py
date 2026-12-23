@@ -311,7 +311,7 @@ def run_bootstrap(input_path, selection_data, args):
         else:
             if "omega_ref" not in data:
                 raise ValueError("Legacy curves require a numeric omega_ref for bootstrap refitting.")
-            settings = FitSettings(omega_fixed=float(data["omega_ref"].item()))
+            settings = FitSettings(omega_fixed=data["omega_ref"].tolist())
             print("Legacy curve: using 800 iterations, tol=1e-7 and 10 Halton restarts; verifying refit objectives.")
         if args.fit_max_restarts is not None:
             settings = FitSettings(**{**asdict(settings), "max_restarts": args.fit_max_restarts})
@@ -332,6 +332,7 @@ def run_bootstrap(input_path, selection_data, args):
             nested=nested,
             require_monotonic_penalty=selection_data["lm_mode"] != "support-count",
             allow_endpoint_candidates=getattr(args, "allow_endpoint_candidates", False),
+            warm_start_lambdas=data["selected_lambdas"] if bool(scalar_value(data, "warm_start", False)) else None,
         )
         selected_fit = {}
         if "selected_lambdas" in data and "selected_omegas" in data:
@@ -339,7 +340,7 @@ def run_bootstrap(input_path, selection_data, args):
             selected_fit = dict(
                 selected_support_mask=data["selected_support_masks"][index].tolist(),
                 selected_lambda=data["selected_lambdas"][index].tolist(),
-                selected_omega=float(data["selected_omegas"][index]),
+                selected_omega=data["selected_omegas"][index].tolist(),
                 selected_objective=float(data["objective_values"][index]),
             )
     print(f"Loaded: {input_path}")

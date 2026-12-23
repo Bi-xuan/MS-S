@@ -127,12 +127,16 @@ def compute_objective_curve(
     radius=DEFAULT_ADMM_RADIUS,
     store_fits=False,
     require_nonzero_diagonal=False,
+    warm_start=False,
 ):
     """Fit each dimension, by default along a greedy forward-nested path."""
     if search_option not in SEARCH_OPTIONS:
         raise ValueError(f"search_option must be one of {SEARCH_OPTIONS}.")
     if search_option == "greedy":
         nested_supports = False
+    if warm_start and (search_option != "forward" or not nested_supports or refine_after_fixed_omega):
+        raise ValueError("Warm starts require the nested forward search without omega refinement.")
+    store_fits = store_fits or warm_start
     if search_option == "forward-backward-nested" and not nested_supports:
         raise ValueError("forward-backward-nested requires nested_supports=True.")
     omega_ref = resolve_omega_ref(Sigma, omega_ref, fit_omega_ref, kappa)
@@ -276,6 +280,7 @@ def compute_objective_curve(
             print("  No valid preceding support to extend.")
             solve_result = (None, None, np.inf, {})
         else:
+            warm_start_lambda = selected_lambdas[-1] if warm_start and previous_mask is not None else None
             solve_result = optimize_lambda(
                 Sigma,
                 d_m,
@@ -298,6 +303,7 @@ def compute_objective_curve(
                 previous_support_mask=previous_mask,
                 radius=radius,
                 require_nonzero_diagonal=require_nonzero_diagonal,
+                warm_start_lambda=warm_start_lambda,
             )
         Lambda, omega, obj, metadata = solve_result
 
@@ -305,7 +311,7 @@ def compute_objective_curve(
             Lambda is None
             or omega is None
             or not np.all(np.isfinite(Lambda))
-            or not np.isfinite(omega)
+            or not np.all(np.isfinite(omega))
             or not np.isfinite(obj)
         ):
             print(
@@ -314,7 +320,8 @@ def compute_objective_curve(
             )
             obj, chosen, valid = np.inf, np.zeros((n, n), dtype=bool), False
             if store_fits:
-                Lambda, omega = np.full((n, n), np.nan), np.nan
+                Lambda = np.full((n, n), np.nan)
+                omega = np.full(np.shape(omega_ref), np.nan)
         else:
             chosen = np.array(metadata["selected_support_mask"], dtype=bool)
             if nested_supports:

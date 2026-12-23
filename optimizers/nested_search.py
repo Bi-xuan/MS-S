@@ -1,5 +1,7 @@
 """Forward/backward support search with reconstruction of one nested curve."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 import hashlib
 
@@ -36,7 +38,7 @@ class NestedCurveResult(CurveResult):
 class SupportFit:
     mask: np.ndarray
     Lambda: np.ndarray
-    omega: float
+    omega: float | np.ndarray
     objective: float
 
 
@@ -54,9 +56,19 @@ class CachedSupportFitter:
         self.Sigma = Sigma
         self.settings = (beta, max_iter, tol, zero_tol, max_restarts, min_omega)
         self.omega_ref = omega_ref
-        self.omega_upper = float(np.linalg.eigvalsh(Sigma)[0])
-        if omega_ref is None:
-            self.omega_upper -= 1e-6
+        if np.ndim(omega_ref) == 1:
+            if refine_after_fixed_omega:
+                raise ValueError("omega refinement requires a scalar reference.")
+            self.omega_upper = None
+            self.feasible = search.diagonal_omega_is_feasible(Sigma, omega_ref)
+        else:
+            self.omega_upper = float(np.linalg.eigvalsh(Sigma)[0])
+            if omega_ref is None:
+                self.omega_upper -= 1e-6
+            self.feasible = self.omega_upper >= min_omega
+            self.feasible &= omega_ref is None or omega_ref <= self.omega_upper
+            if refine_after_fixed_omega:
+                self.feasible &= self.omega_upper - 1e-6 >= min_omega
         self.n_jobs = n_jobs
         self.random_seed = 0 if random_seed is None else random_seed
         self.init_strategy = init_strategy
@@ -73,7 +85,7 @@ class CachedSupportFitter:
         omega = None if refine else self.omega_ref
         upper = self.omega_upper - 1e-6 if refine else self.omega_upper
         return (index, self.Sigma, mask, *self.settings, omega, upper,
-                self.radius, self.require_nonzero_diagonal, seed, self.init_strategy)
+                self.radius, self.require_nonzero_diagonal, None, seed, self.init_strategy)
 
     def _run(self, masks, refine=False):
         tasks = [self._task(index, mask, refine) for index, mask in enumerate(masks)]
@@ -84,11 +96,7 @@ class CachedSupportFitter:
     def best(self, masks):
         masks = [np.asarray(mask, dtype=bool).copy() for mask in masks]
         missing = {mask.tobytes(): mask for mask in masks if mask.tobytes() not in self.cache}
-        feasible = self.omega_upper >= self.settings[-1]
-        feasible &= self.omega_ref is None or self.omega_ref <= self.omega_upper
-        if self.refine:
-            feasible &= self.omega_upper - 1e-6 >= self.settings[-1]
-        if not feasible:
+        if not self.feasible:
             self.cache.update({key: None for key in missing})
         else:
             for _, mask, fit in self._run(list(missing.values())):
@@ -151,7 +159,10 @@ def compute_forward_backward_nested_curve(
         if store_fits:
             fits = dict(
                 selected_lambdas=np.array([np.full((n, n), np.nan) if fit is None else fit.Lambda for fit in path]),
-                selected_omegas=np.array([np.nan if fit is None else fit.omega for fit in path]),
+                selected_omegas=np.array([
+                    np.full(np.shape(fitter.omega_ref), np.nan) if fit is None else fit.omega
+                    for fit in path
+                ]),
             )
         return NestedCurveResult((
             np.arange(1, len(path) + 1), np.asarray(objectives),

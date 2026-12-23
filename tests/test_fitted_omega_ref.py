@@ -5,8 +5,9 @@ import numpy as np
 import pytest
 
 from experiments import compute_objective_curve as curve
+from objective import frobenius_objective
 from optimizers.support_search import optimize_lambda, resolve_omega_ref
-from scaling_selection import FitSettings
+from scaling_selection import FitSettings, _fit, _null_covariance
 
 
 def test_fitted_reference_uses_smallest_eigenvalue_and_stays_fixed():
@@ -31,6 +32,40 @@ def test_fixed_reference_can_equal_smallest_eigenvalue_with_preselection():
     assert Lambda is not None
     assert omega == 1.0
     assert np.isfinite(objective)
+
+
+@pytest.mark.parametrize("search_option", ["forward", "forward-backward-nested", "greedy"])
+def test_different_reference_remains_fixed_through_support_search(search_option):
+    Sigma = np.array([[2., .35], [.35, 1.]])
+    C = Sigma / np.sqrt(np.outer(Sigma.diagonal(), Sigma.diagonal()))
+    omega = resolve_omega_ref(Sigma, fit_omega_ref=True, kappa=.93, omega_form="different")
+    np.testing.assert_allclose(omega, .93 * np.linalg.eigvalsh(C)[0] * Sigma.diagonal())
+    assert omega[0] > np.linalg.eigvalsh(Sigma)[0]
+    assert np.linalg.eigvalsh(Sigma - np.diag(omega))[0] > 0
+
+    result = curve.compute_objective_curve(
+        Sigma, omega_ref=omega, store_fits=True, search_option=search_option,
+        max_iter=100, max_restarts=1,
+    )
+    assert np.all(result[5])
+    np.testing.assert_allclose(result.selected_omegas, np.tile(omega, (3, 1)))
+    for Lambda, objective in zip(result.selected_lambdas, result[1]):
+        assert objective == pytest.approx(frobenius_objective(Sigma, Lambda, omega))
+
+
+def test_vector_reference_bootstrap_uses_fixed_noise_covariance():
+    Sigma = np.array([[2., .35], [.35, 1.]])
+    omega = resolve_omega_ref(Sigma, fit_omega_ref=True, kappa=.6, omega_form="different")
+    settings = FitSettings(omega_fixed=omega.tolist(), max_iter=500, max_restarts=2)
+    fit = _fit(Sigma, np.eye(2, dtype=bool), settings)
+    null, radius = _null_covariance(fit)
+    Lambda, fitted_omega, _ = fit
+    assert radius < 1.
+    np.testing.assert_allclose(fitted_omega, omega)
+    np.testing.assert_allclose(null - Lambda.T @ null @ Lambda, np.diag(omega))
+    # A bootstrap draw can be smaller than the fixed generating variances.
+    replicate = _fit(Sigma * .2, np.eye(2, dtype=bool), settings, bootstrap=True)
+    np.testing.assert_allclose(replicate[1], omega)
 
 
 @pytest.mark.parametrize("omega_ref, fit_omega_ref, kappa", [

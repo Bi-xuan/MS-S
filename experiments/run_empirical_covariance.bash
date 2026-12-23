@@ -19,9 +19,13 @@ Usage: run_empirical_covariance.bash COVARIANCE NUM_SAMPLES [PRIOR_KNOWLEDGE]
   and greedy (independent exhaustive search at each dimension).
   OUTPUT_ROOT sets the parent of the new run directory.
   PYTHON and N_JOBS select the interpreter and worker count.
-  OMEGA_REF overrides the default fixed KAPPA * smallest covariance eigenvalue
-  (KAPPA defaults to 0.93). ADMM_BETA defaults to 1 and also accepts auto.
+  OMEGA_FORM=unified fixes a shared variance at KAPPA times the
+  smallest covariance eigenvalue; OMEGA_REF can override that scalar.
+  OMEGA_FORM=different (default) fixes each variance at KAPPA times the smallest
+  correlation eigenvalue times its marginal variance. KAPPA defaults to 0.93.
+  ADMM_BETA defaults to 1 and also accepts auto.
   ADMM_RADIUS, ADMM_MAX_ITER, and MAX_RESTARTS configure the support fits.
+  ADMM_WARM_START=true adds the preceding fit to the Halton starts in forward search.
   TOP_PLATEAUS, BOOTSTRAP_REPLICATES, BOOTSTRAP_ALPHA, BOOTSTRAP_SEED,
   and OBJECTIVE_FLOOR configure the Plateau Bootstrap.
   If the penalty path has no bounded plateau, compare its endpoints.
@@ -44,6 +48,15 @@ case "${SEARCH_OPTION}" in
     forward|forward-backward-nested|greedy) ;;
     *) echo "Error: SEARCH_OPTION must be forward, forward-backward-nested, or greedy." >&2; exit 2 ;;
 esac
+OMEGA_FORM="${OMEGA_FORM:-different}"
+case "${OMEGA_FORM}" in
+    unified|different) ;;
+    *) echo "Error: OMEGA_FORM must be unified or different." >&2; exit 2 ;;
+esac
+if [[ "${OMEGA_FORM}" == different && -n "${OMEGA_REF:-}" ]]; then
+    echo "Error: OMEGA_REF is a scalar override for OMEGA_FORM=unified." >&2
+    exit 2
+fi
 
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
@@ -61,7 +74,13 @@ fit_options=(
     --output "${CURVE_PATH}" --search-option "${SEARCH_OPTION}" --n-jobs "${N_JOBS}"
     --max-restarts "${MAX_RESTARTS:-10}" --max-iter "${ADMM_MAX_ITER:-800}"
     --radius "${ADMM_RADIUS:-3.75}" --beta "${ADMM_BETA:-1}" --kappa "${KAPPA:-0.93}"
+    --omega-form "${OMEGA_FORM}"
 )
+case "${ADMM_WARM_START:-false}" in
+    true) fit_options+=(--warm-start) ;;
+    false) ;;
+    *) echo "Error: ADMM_WARM_START must be true or false." >&2; exit 2 ;;
+esac
 if (( $# == 3 )); then
     fit_options+=(--prior-knowledge "$3")
 fi
