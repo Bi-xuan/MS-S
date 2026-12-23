@@ -12,6 +12,7 @@ import re
 import shlex
 import subprocess
 import time
+from zoneinfo import ZoneInfo
 
 
 PARTITIONS = (
@@ -26,6 +27,12 @@ PARTITIONS = (
 )
 CPUS = 5
 WALLTIME = "01:00:00"
+VIA_WM = False
+WM_TIMEZONE = ZoneInfo("America/New_York")
+
+
+def scheduler_now():
+    return datetime.now(WM_TIMEZONE).replace(tzinfo=None)
 
 
 @dataclass(frozen=True)
@@ -46,7 +53,29 @@ class Worker:
     start: str = "N/A"
 
 
+def run_wm(command):
+    return subprocess.run(
+        ["ssh", "-A", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "wm", "bash -s"],
+        input=command + "\n", capture_output=True, text=True, timeout=40,
+    )
+
+
+def control(command):
+    if VIA_WM:
+        result = run_wm(command)
+    else:
+        result = subprocess.run(["bash", "-s"], input=command + "\n",
+                                capture_output=True, text=True, timeout=40)
+    if result.returncode:
+        raise RuntimeError(result.stderr or result.stdout)
+    return result.stdout
+
+
 def remote(cluster, command):
+    if VIA_WM:
+        host = shlex.quote(f"{cluster}.sciclone.wm.edu")
+        return run_wm(f"ssh -o BatchMode=yes -o ConnectTimeout=8 {host} 'bash -ls' <<'MSS_CLUSTER_COMMAND'\n"
+                      f"{command}\nMSS_CLUSTER_COMMAND")
     environment = os.environ.copy()
     if environment.get("SSH_AUTH_SOCK"):
         # UNIX socket paths are length-limited; resolve the reconnectable link
@@ -110,6 +139,8 @@ def estimate(placement):
         start = datetime.fromisoformat(match.group(1))
     except ValueError:
         return None
+    if start.tzinfo is not None:
+        start = start.astimezone(WM_TIMEZONE).replace(tzinfo=None)
     return start, placement
 
 
@@ -124,7 +155,7 @@ def placements_for(count, active):
         estimated.extend(x for x in parallel(estimate, fallback) if x is not None)
     # Scheduler tests within the next minute all describe practically immediate
     # allocations. Spread those across clusters and prefer non-GPU nodes.
-    immediate = datetime.now() + timedelta(seconds=60)
+    immediate = scheduler_now() + timedelta(seconds=60)
     chosen = []
     counts = {c: sum(w.placement.cluster == c for w in active) for c in clusters}
     while estimated and len(chosen) < count:
@@ -139,19 +170,20 @@ def placements_for(count, active):
     return chosen
 
 
-def submit(placement, script, root):
+def submit(placement, script, coordinator_script, root):
     log = root / "logs" / f"worker_{placement.cluster}_%j.out"
     command = shlex.join(["sbatch", "--parsable", *resources(placement),
                          "--job-name=mss_piscines_worker", f"--output={log}",
-                         str(script), str(root)])
-    result = remote(placement.cluster, f"job=$({command}) && printf 'JOB|%s\\n' \"$job\"")
+                         str(script), str(root), str(coordinator_script), placement.cluster])
+    record = shlex.join([placement.cluster, placement.partition, placement.node])
+    manifest = shlex.quote(str(root / "workers.tsv"))
+    result = remote(placement.cluster, f"job=$({command}) && job=${{job%%;*}} && "
+                    f"printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' {record} \"$job\" {CPUS} {WALLTIME} >> {manifest} && "
+                    "printf 'JOB|%s\\n' \"$job\"")
     match = re.search(r"^JOB\|(\d+)", result.stdout, re.MULTILINE)
     if result.returncode or not match:
         raise RuntimeError(f"Slurm submission on {placement.cluster} failed: {result.stderr}")
     worker = Worker(placement, match.group(1), time.time())
-    with (root / "workers.tsv").open("a") as stream:
-        stream.write(f"{placement.cluster}\t{placement.partition}\t{placement.node}\t"
-                     f"{worker.job_id}\t{CPUS}\t{WALLTIME}\n")
     print(f"Submitted {placement.cluster}/{placement.partition}/{placement.node or 'any'} "
           f"job {worker.job_id}", flush=True)
     return worker
@@ -200,37 +232,74 @@ def waiting_for_resources(worker):
     if worker.state != "PENDING" or time.time() - worker.submitted < 60:
         return False
     try:
-        return datetime.fromisoformat(worker.start) > datetime.now() + timedelta(minutes=1)
+        return datetime.fromisoformat(worker.start) > scheduler_now() + timedelta(minutes=1)
     except ValueError:
         return True
 
 
+def coordinator_status(root):
+    output = control(f"cd {shlex.quote(str(root))} && "
+                     "if [ -f coordinator_exit_code ]; then "
+                     "printf 'EXIT|%s\\n' \"$(cat coordinator_exit_code)\"; "
+                     "elif [ -f task_queue/STOP ]; then printf 'EXIT|1\\n'; fi; "
+                     "if [ -f coordinator_job.tsv ]; then printf 'COORD|%s\\n' \"$(cat coordinator_job.tsv)\"; fi")
+    exit_code = None
+    job = None
+    for line in output.splitlines():
+        if line.startswith("EXIT|"):
+            exit_code = int(line.split("|", 1)[1])
+        elif line.startswith("COORD|"):
+            cluster, job_id, _ = line.split("|", 1)[1].split("\t", 2)
+            job = (cluster, job_id)
+    return exit_code, job
+
+
+def status_log(root, message):
+    print(message, flush=True)
+    control(f"printf '%s\\n' {shlex.quote(message)} >> {shlex.quote(str(root / 'dispatcher.log'))}")
+
+
 def main():
+    global VIA_WM
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--worker-script", type=Path, required=True)
     parser.add_argument("--coordinator-script", type=Path, required=True)
     parser.add_argument("--count", type=int, default=10)
+    parser.add_argument("--via-wm", action="store_true", help="Dispatch from the local workstation via ssh wm.")
     args = parser.parse_args()
-    root = args.root.resolve()
-    (root / "logs").mkdir(parents=True, exist_ok=True)
-    queue = root / "task_queue"
-    queue.mkdir()
-    (root / "workers.tsv").write_text("cluster\tpartition\tnode\tjob_id\tcpus\twalltime\n")
+    VIA_WM = args.via_wm
+    if args.count < 1:
+        parser.error("--count must be positive")
+    if VIA_WM and not args.root.is_absolute():
+        parser.error("--via-wm requires an absolute remote --root")
+    root = args.root if VIA_WM else args.root.resolve()
+    control(f"cd {shlex.quote(str(root))} && mkdir -p logs && mkdir task_queue && "
+            "printf 'cluster\\tpartition\\tnode\\tjob_id\\tcpus\\twalltime\\n' > workers.tsv")
     workers = []
-    with (root / "coordinator.log").open("w") as output:
-        coordinator = subprocess.Popen(["bash", str(args.coordinator_script), str(root)],
-                                       stdout=output, stderr=subprocess.STDOUT)
-        try:
-            while coordinator.poll() is None:
+    exit_code = 1
+    try:
+        while True:
+            try:
+                outcome, coordinator = coordinator_status(root)
+                if outcome is not None:
+                    exit_code = outcome
+                    break
                 workers = refresh(workers)
+                if coordinator and not any((w.placement.cluster, w.job_id) == coordinator for w in workers):
+                    outcome, _ = coordinator_status(root)
+                    if outcome is not None:
+                        exit_code = outcome
+                    else:
+                        status_log(root, f"Coordinator {coordinator} left the queue before completing.")
+                    break
                 missing = args.count - len(workers)
                 if missing:
                     for start, placement in placements_for(missing, workers):
-                        if coordinator.poll() is not None:
+                        if coordinator_status(root)[0] is not None:
                             break
                         try:
-                            workers.append(submit(placement, args.worker_script, root))
+                            workers.append(submit(placement, args.worker_script, args.coordinator_script, root))
                         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                             print(exc, flush=True)
                 elif waiting := [worker for worker in workers if waiting_for_resources(worker)]:
@@ -238,7 +307,7 @@ def main():
                     # pending request without interrupting any running worker.
                     alternatives = placements_for(len(waiting), workers)
                     for worker, (start, placement) in zip(waiting, alternatives):
-                        if coordinator.poll() is not None or start > datetime.now() + timedelta(seconds=30):
+                        if coordinator_status(root)[0] is not None or start > scheduler_now() + timedelta(seconds=30):
                             break
                         current = states(worker.placement.cluster)
                         if current is None or current.get(worker.job_id, (None,))[0] != "PENDING":
@@ -246,23 +315,19 @@ def main():
                         if cancel(worker):
                             workers.remove(worker)
                             try:
-                                workers.append(submit(placement, args.worker_script, root))
+                                workers.append(submit(placement, args.worker_script, args.coordinator_script, root))
                             except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                                 print(exc, flush=True)
-                print(f"Active allocations: {len(workers)}; running: "
-                      f"{sum(w.state == 'RUNNING' for w in workers)}", flush=True)
-                try:
-                    coordinator.wait(timeout=20)
-                except subprocess.TimeoutExpired:
-                    pass
-        finally:
-            (queue / "STOP").touch()
-            for worker in refresh(workers):
-                cancel(worker)
-            if coordinator.poll() is None:
-                coordinator.terminate()
-                coordinator.wait()
-    raise SystemExit(coordinator.returncode)
+                status_log(root, f"Active allocations: {len(workers)}; running: "
+                           f"{sum(w.state == 'RUNNING' for w in workers)}")
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                print(f"Dispatcher connection failed; retrying: {exc}", flush=True)
+            time.sleep(20)
+    finally:
+        control(f"touch {shlex.quote(str(root / 'task_queue' / 'STOP'))}")
+        for worker in refresh(workers):
+            cancel(worker)
+    raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":
