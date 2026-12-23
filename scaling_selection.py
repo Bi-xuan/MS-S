@@ -22,6 +22,7 @@ from scipy.stats import wishart
 from admm import DEFAULT_ADMM_RADIUS
 from objective import omega_matrix
 from optimizers.support_search import diagonal_omega_is_feasible, solve_support_with_restarts
+from shared_executor import iter_shared_results, shared_executor_enabled
 from supports.common import off_diagonal_edges, validate_support_mask
 
 
@@ -890,6 +891,11 @@ def _bootstrap_gain(task):
     return float(small_fit[2] - large_fit[2])
 
 
+def _observed_fit(task):
+    Sigma, mask, settings, warm_options = task
+    return _fit(Sigma, mask, settings, **warm_options)
+
+
 def _warm_start_bootstrap_gain(task):
     Sigma, masks, smaller_index, settings = task
     previous = None
@@ -1019,7 +1025,11 @@ def select_plateau_bootstrap(
             if d not in fits:
                 i = indices[d]
                 warm_options = {"warm_start_lambda": warm_start_lambdas[i - 1]} if warm_start and i else {}
-                fits[d] = _fit(Sigma, masks[i], settings, **warm_options)
+                if shared_executor_enabled():
+                    task = (Sigma, masks[i], settings, warm_options)
+                    fits[d], = iter_shared_results(_observed_fit, [task], max_pending=1)
+                else:
+                    fits[d] = _fit(Sigma, masks[i], settings, **warm_options)
                 if not np.isclose(fits[d][2], raw[indices[d]], rtol=1e-5, atol=1e-10):
                     raise ValueError(
                         f"Refitted objective at D_m={d} differs from the saved curve; "
@@ -1041,7 +1051,9 @@ def select_plateau_bootstrap(
         else:
             gain = _bootstrap_gain
             tasks = [(s, masks[indices[smaller]], masks[indices[larger]], settings) for s in samples]
-        if n_jobs == 1:
+        if shared_executor_enabled():
+            gains = tuple(iter_shared_results(gain, tasks, max_pending=n_jobs, ordered=True))
+        elif n_jobs == 1:
             gains = tuple(map(gain, tasks))
         else:
             with ProcessPoolExecutor(max_workers=n_jobs) as executor:

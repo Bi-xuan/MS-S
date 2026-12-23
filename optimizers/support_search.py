@@ -8,6 +8,7 @@ import numpy as np
 
 from admm import DEFAULT_ADMM_RADIUS, DEFAULT_ADMM_TOL, admm_solve, is_stable_lambda, threshold_lambda
 from objective import frobenius_objective
+from shared_executor import iter_shared_results, shared_executor_enabled
 from supports.common import (
     off_diagonal_edges, support_mask_from_edges, upper_triangular_edges,
     validate_support_mask,
@@ -124,6 +125,20 @@ def solve_support_with_restarts(
 ):
     runs = []
 
+    def prepare_candidate(Lambda, omega):
+        if not np.all(np.isfinite(Lambda)) or not np.all(np.isfinite(omega)):
+            return None
+        Lambda_thr = threshold_lambda(Lambda, zero_tol)
+        if require_nonzero_diagonal:
+            diagonal = np.diag(Lambda)
+            if np.any(diagonal == 0):
+                return None
+            # Threshold optional edges without dropping mandatory coefficients.
+            np.fill_diagonal(Lambda_thr, diagonal)
+        if not satisfies_hard_constraints(omega, min_omega, omega_upper=omega_upper):
+            return None
+        return Lambda_thr
+
     for restart_index in range(max_restarts + (warm_start_lambda is not None)):
         Lambda, omega = admm_solve(
             Sigma,
@@ -139,24 +154,14 @@ def solve_support_with_restarts(
             radius=radius,
             zero_tol=zero_tol,
             initial_lambda=warm_start_lambda if restart_index == max_restarts else None,
+            candidate_transform=prepare_candidate,
         )
-        Lambda_thr = threshold_lambda(Lambda, zero_tol)
-        if require_nonzero_diagonal:
-            diagonal = np.diag(Lambda)
-            if np.any(diagonal == 0):
-                continue
-            # Threshold optional edges without dropping mandatory coefficients.
-            np.fill_diagonal(Lambda_thr, diagonal)
+        Lambda_thr = prepare_candidate(Lambda, omega)
+        if Lambda_thr is None:
+            continue
         obj = frobenius_objective(Sigma, Lambda_thr, omega)
 
         if not is_finite_candidate(Lambda_thr, omega, obj) or not is_stable_lambda(Lambda_thr):
-            continue
-
-        if not satisfies_hard_constraints(
-            omega,
-            min_omega,
-            omega_upper=omega_upper,
-        ):
             continue
 
         runs.append((Lambda_thr, omega, obj))
@@ -211,6 +216,9 @@ def solve_support_worker(task):
 
 
 def iter_parallel_support_results(tasks, max_workers):
+    if shared_executor_enabled():
+        yield from iter_shared_results(solve_support_worker, tasks, max_pending=max_workers)
+        return
     with ProcessPoolExecutor(max_workers=max_workers) as executor:
         task_iter = iter(tasks)
         pending = set()
@@ -365,7 +373,7 @@ def rank_preselected_edges(
     if max_workers is not None and max_workers < 1:
         raise ValueError("n_jobs must be positive or None.")
 
-    if max_workers == 1:
+    if max_workers == 1 and not shared_executor_enabled():
         edge_results = map(solve_support_worker, iter_preselection_tasks())
     else:
         edge_results = iter_parallel_support_results(
@@ -635,7 +643,7 @@ def optimize_lambda(
             metadata["preselected_edges"],
         )
 
-    if max_workers == 1 or support_count == 1:
+    if (max_workers == 1 or support_count == 1) and not shared_executor_enabled():
         support_results = map(solve_support_worker, iter_support_tasks())
     else:
         support_results = iter_parallel_support_results(

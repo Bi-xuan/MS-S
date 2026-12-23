@@ -65,6 +65,18 @@ def test_forward_warm_start_adds_the_preceding_fit_to_every_candidate(monkeypatc
             np.testing.assert_array_equal(calls[-1][1], result.selected_lambdas[len(edges) - 1])
 
 
+def test_warm_start_nested_objectives_are_nonincreasing_at_iteration_limit():
+    Sigma = np.array([[.18, .08, .04], [.08, .09, .01], [.04, .01, .07]])
+    omega = search.resolve_omega_ref(Sigma, fit_omega_ref=True, omega_form="different")
+    result = curve.compute_objective_curve(
+        Sigma, omega_ref=omega, support_scope="upper", warm_start=True,
+        require_nonzero_diagonal=True, beta=.001, max_iter=8, max_restarts=2,
+    )
+    assert np.all(result[5])
+    assert np.all(np.diff(result[1]) <= 1e-14)
+    assert all(np.max(np.abs(np.diag(Lambda))) < 1. for Lambda in result.selected_lambdas)
+
+
 def test_greedy_selects_independent_minima(scored_supports):
     result = curve.compute_objective_curve(
         np.eye(3), support_scope="upper", search_option="greedy",

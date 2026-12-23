@@ -12,24 +12,23 @@ ZERO_TOL = 1e-3
 
 
 @pytest.mark.parametrize(
-    ("initial_L1", "initial_L2", "first_L1", "first_L2", "final_L1", "max_iter", "expected"),
+    ("initial_L1", "initial_L2", "updates", "max_iter", "expected"),
     [
-        (0.25, 0.3, 0.25, 0.25, 0.25, 3, 0.25),
-        (0.25, 0.25, 0.25, 0.3, None, 3, 0.25),
-        (ZERO_TOL, ZERO_TOL, ZERO_TOL - 1e-8, ZERO_TOL, ZERO_TOL, 3, ZERO_TOL),
-        (0.1, 0.1, 0.25, 0.25, 0.25, 3, 0.25),
-        (ZERO_TOL / 2, ZERO_TOL / 2, ZERO_TOL / 2, ZERO_TOL / 2, None, 1, 0.0),
+        (0.5, 0.5001, [0.5, 0.5001, 0.5, 0.5, 0.5, 0.5], 5, 0.5),
+        (0.1, 0.1, [0.5, 0.5, 0.5, 0.5], 5, 0.5),
+        (0.25, 0.25, [0.25, 0.25, 0.5, 0.5, 0.5, 0.5], 5, 0.5),
+        # Stationarity permits a zero coefficient inside an allowed mask.
+        (0., 0., [0., 0.], 5, 0.),
+        # The best feasible iterate survives a worse final iterate.
+        (0.25, 0.25, [0.5, 0.5001, 0.25, 0.25], 2, 0.5),
     ],
-    ids=["previous-consensus", "updated-pair", "exact-support", "iterate-change", "iteration-limit"],
+    ids=["current-primal", "scaled-dual", "projected-gradient", "allowed-zero", "iteration-limit"],
 )
 def test_admm_stopping_rule(
-    monkeypatch, initial_L1, initial_L2, first_L1, first_L2, final_L1, max_iter, expected,
+    monkeypatch, initial_L1, initial_L2, updates, max_iter, expected,
 ):
     initial_state = np.array([[initial_L1]]), np.array([[initial_L2]])
     monkeypatch.setattr(admm, "initialize_admm_state", lambda *args: initial_state)
-    updates = [first_L1, first_L2]
-    if final_L1 is not None:
-        updates.extend([final_L1, final_L1])
     pending = iter(updates)
     monkeypatch.setattr(admm, "solve_on_support", lambda *args: np.array([[next(pending)]]))
 
@@ -42,13 +41,50 @@ def test_admm_stopping_rule(
         zero_tol=ZERO_TOL,
         max_restarts=1,
         min_omega=0.0,
-        omega_fixed=0.5,
+        omega_fixed=0.75,
     )
 
     assert next(pending, None) is None
     np.testing.assert_array_equal(fitted, [[expected]])
-    assert omega == 0.5
-    assert obj == pytest.approx((0.5 - expected**2) ** 2)
+    assert omega == 0.75
+    assert obj == pytest.approx((0.25 - expected**2) ** 2)
+
+
+def test_warm_start_is_retained_if_all_iterations_are_worse(monkeypatch):
+    monkeypatch.setattr(admm, "solve_on_support", lambda *args: np.array([[0.7]]))
+    fitted, omega, objective = support_search.solve_support_with_restarts(
+        np.eye(1), np.eye(1, dtype=bool), beta=1., max_iter=2, tol=1e-7,
+        zero_tol=1e-5, max_restarts=1, min_omega=0., omega_fixed=.75,
+        warm_start_lambda=np.array([[.5]]), require_nonzero_diagonal=True,
+    )
+    np.testing.assert_array_equal(fitted, [[.5]])
+    assert objective == 0.
+
+
+def test_projected_gradient_accepts_active_diagonal_bound(monkeypatch):
+    bound = admm.ADMM_DIAGONAL_BOUND
+    updates = iter([bound, bound])
+    monkeypatch.setattr(admm, "solve_on_support", lambda *args: np.array([[next(updates)]]))
+    fitted, _ = admm.admm_solve(
+        np.eye(1), np.eye(1, dtype=bool), beta=1., max_iter=5, max_restarts=1,
+        omega_fixed=0., initial_lambda=np.array([[bound]]),
+    )
+    assert next(updates, None) is None
+    np.testing.assert_array_equal(fitted, [[bound]])
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_bounded_block_solve_reoptimizes_free_coefficients(sign):
+    system = np.array([[2., 1.], [1., 2.]])
+    rhs = np.array([[.2, sign], [0., 4. * sign]])
+    rows = (np.array([0]), np.array([0, 1]))
+    result = admm.solve_on_support(system, rhs, rows, diagonal_bound=.8)
+    assert result[1, 1] == pytest.approx(.8 * sign)
+    assert result[0, 1] == pytest.approx(.1 * sign)
+    gradient = system @ result - rhs
+    assert gradient[0, 1] == pytest.approx(0.)
+    assert sign * gradient[1, 1] < 0.
+    assert result[1, 0] == 0.
 
 
 def test_required_diagonal_survives_thresholding(monkeypatch):

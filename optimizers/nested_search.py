@@ -89,7 +89,7 @@ class CachedSupportFitter:
 
     def _run(self, masks, refine=False):
         tasks = [self._task(index, mask, refine) for index, mask in enumerate(masks)]
-        if self.n_jobs == 1 or len(tasks) <= 1:
+        if (self.n_jobs == 1 or len(tasks) <= 1) and not search.shared_executor_enabled():
             return map(search.solve_support_worker, tasks)
         return search.iter_parallel_support_results(tasks, self.n_jobs)
 

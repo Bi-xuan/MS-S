@@ -92,11 +92,12 @@ def test_fixed_omega_admm_uses_radius_and_solves_restricted_blocks(monkeypatch):
     solve_on_support = admm.solve_on_support
     updates = []
 
-    def check_update(system, rhs, column_rows):
+    def check_update(system, rhs, column_rows, diagonal_bound):
         other_block = updates[-1] if updates else other
         product = Sigma @ other_block
         np.testing.assert_allclose(system, 2 * product @ product.T + beta * np.eye(len(Sigma)))
-        result = solve_on_support(system, rhs, column_rows)
+        assert diagonal_bound == admm.ADMM_DIAGONAL_BOUND
+        result = solve_on_support(system, rhs, column_rows, diagonal_bound)
         np.testing.assert_allclose((system @ result - rhs)[support_mask], 0, atol=1e-12)
         np.testing.assert_array_equal(result[~support_mask], 0)
         updates.append(result)

@@ -10,6 +10,7 @@ DEFAULT_OMEGA_STAR = 0.1
 DEFAULT_ADMM_RADIUS = 3.75
 DEFAULT_ADMM_TOL = 1e-7
 STABILITY_MARGIN = 1e-8
+ADMM_DIAGONAL_BOUND = 1.0 - 1e-6
 
 
 def parse_args(argv=None):
@@ -172,14 +173,26 @@ def fixed_omega_admm_beta(Sigma, omega, radius=DEFAULT_ADMM_RADIUS):
     return float(1.1 * max(1.0, 3.0 * lipschitz_bound))
 
 
-def solve_on_support(system, rhs, column_rows):
-    """Minimize the block quadratic with forbidden entries fixed to zero."""
+def solve_on_support(system, rhs, column_rows, diagonal_bound=None):
+    """Minimize each supported column quadratic, optionally bounding its diagonal."""
     result = np.zeros_like(rhs)
     for column, rows in enumerate(column_rows):
         if rows.size:
-            result[rows, column] = np.linalg.solve(
-                system[np.ix_(rows, rows)], rhs[rows, column],
-            )
+            block = system[np.ix_(rows, rows)]
+            column_rhs = rhs[rows, column]
+            coefficients = np.linalg.solve(block, column_rhs)
+            if diagonal_bound is not None:
+                diagonal_index = np.flatnonzero(rows == column)
+                if diagonal_index.size and abs(coefficients[diagonal_index[0]]) > diagonal_bound:
+                    index = diagonal_index[0]
+                    coefficients[index] = np.clip(coefficients[index], -diagonal_bound, diagonal_bound)
+                    free = np.arange(len(rows)) != index
+                    if np.any(free):
+                        coefficients[free] = np.linalg.solve(
+                            block[np.ix_(free, free)],
+                            column_rhs[free] - block[free, index] * coefficients[index],
+                        )
+            result[rows, column] = coefficients
     return result
 
 
@@ -200,23 +213,25 @@ def admm_solve(
     zero_tol=1e-5,
     stop_when=None,
     initial_lambda=None,
+    candidate_transform=None,
 ):
     """Fit a support with automatic beta for fixed omega unless explicitly supplied.
 
     A fixed omega can be a scalar or one variance per feature.
 
-    Stop early when Lambda_1 changes by less than tol, the previous Lambda_1
-    and Lambda_2 differ by less than consensus_tol (both in Frobenius norm),
-    and the updated Lambda_1 has exactly support_mask after thresholding at
-    zero_tol.
-    Finite iterates at the iteration limit are still eligible for scoring.
-    Only stable final iterates (spectral radius < 1 - STABILITY_MARGIN) are
-    eligible, regardless of how the restart stopped.
+    For triangular supports, impose a stable diagonal bound on both ADMM
+    blocks. Stop when the current consensus residual is below consensus_tol,
+    the scaled dual residual and the scaled projected objective gradient are
+    below tol. The search retains the best stable feasible iterate, including
+    a supplied warm start, even if a restart reaches the iteration limit.
 
     If provided, stop_when(iteration, L1, L2, previous_L2, omega, beta)
     replaces the default stopping rule. The callback receives read-only inputs
     by convention and the iteration count starts at one for each restart.
     A supplied initial_lambda replaces the first restart's initialization.
+    An optional candidate_transform(Lambda, omega) adapts the matrix to the
+    caller's scoring convention (e.g. thresholding), or returns None if it
+    is inadmissible. It does not change the ADMM iterates themselves.
     """
     n = Sigma.shape[0]
     if omega_fixed is not None:
@@ -241,9 +256,31 @@ def admm_solve(
         raise ValueError("ADMM beta must be finite and positive.")
     penalty = beta * identity
     column_rows = tuple(np.flatnonzero(column) for column in support_mask.T)
+    triangular = not (np.any(np.tril(support_mask, -1)) and np.any(np.triu(support_mask, 1)))
+    diagonal_bound = ADMM_DIAGONAL_BOUND if triangular else None
+    objective_scale = float(np.linalg.norm(Sigma, ord=2) ** 2) or 1.0
     best_Lambda = None
     best_omega = None
     best_obj = np.inf
+
+    def consider_candidate(Lambda, omega):
+        nonlocal best_Lambda, best_omega, best_obj
+        candidate = Lambda if candidate_transform is None else candidate_transform(Lambda, omega)
+        if candidate is None or not is_finite_state(candidate, omega):
+            return
+        if candidate.shape != support_mask.shape or np.any(candidate[~support_mask]):
+            return
+        if triangular:
+            if np.any(np.abs(np.diag(candidate)) > diagonal_bound):
+                return
+        elif not is_stable_lambda(candidate):
+            return
+        residual = Sigma - candidate.T @ Sigma @ candidate - omega * identity
+        obj = np.linalg.norm(residual, 'fro') ** 2
+        if np.isfinite(obj) and obj < best_obj:
+            best_Lambda = candidate.copy()
+            best_omega = omega
+            best_obj = obj
 
     for restart_index in range(max_restarts):
         # Initialize
@@ -256,12 +293,17 @@ def admm_solve(
                 init_offset + restart_index,
                 init_strategy,
             )
+        if triangular:
+            np.fill_diagonal(L1, np.clip(np.diag(L1), -diagonal_bound, diagonal_bound))
+            np.fill_diagonal(L2, np.clip(np.diag(L2), -diagonal_bound, diagonal_bound))
         alpha = np.zeros((n, n))
         omega = 0.0 if omega_fixed is None else omega_fixed
-        failed = False
+        if restart_index == 0 and initial_lambda is not None:
+            if omega_fixed is None:
+                omega = update_omega(Sigma, L1, omega_upper)
+            consider_candidate(L1, omega)
 
         for iteration in range(1, max_iter + 1):
-            L1_prev = L1
             L2_prev = L2
 
             try:
@@ -271,49 +313,45 @@ def admm_solve(
                 SL2 = Sigma @ L2
                 A1 = 2 * SL2 @ SL2.T + penalty
                 B1 = 2 * SL2 @ target - alpha + beta * L2
-                L1 = solve_on_support(A1, B1, column_rows)
+                L1 = solve_on_support(A1, B1, column_rows, diagonal_bound)
 
                 # Update Lambda_2
                 SL1 = Sigma @ L1
                 A2 = 2 * SL1 @ SL1.T + penalty
                 B2 = 2 * SL1 @ target + alpha + beta * L1
-                L2 = solve_on_support(A2, B2, column_rows)
+                L2 = solve_on_support(A2, B2, column_rows, diagonal_bound)
             except np.linalg.LinAlgError:
-                failed = True
                 break
 
             if omega_fixed is None:
                 omega = update_omega(Sigma, L1, omega_upper=omega_upper)
 
             if not is_finite_state(L1, L2, alpha, omega):
-                failed = True
                 break
 
             # Update dual variable
             alpha = alpha + beta * (L1 - L2)
 
             if not is_finite_state(alpha):
-                failed = True
                 break
+
+            consider_candidate(L1, omega)
 
             # Check convergence
             if stop_when is not None:
                 if stop_when(iteration, L1, L2, L2_prev, omega, beta):
                     break
-            elif (
-                np.linalg.norm(L1 - L1_prev, 'fro') < tol
-                and np.linalg.norm(L1_prev - L2_prev, 'fro') < consensus_tol
-                and np.array_equal(threshold_lambda(L1, zero_tol) != 0, support_mask)
-            ):
-                break
-
-        if not failed and is_finite_state(L1, L2, alpha, omega) and is_stable_lambda(L1):
-            residual = Sigma - L1.T @ Sigma @ L1 - omega * identity
-            obj = np.linalg.norm(residual, 'fro') ** 2
-            if np.isfinite(obj) and obj < best_obj:
-                best_Lambda = L1.copy()
-                best_omega = omega
-                best_obj = obj
+            else:
+                primal = np.linalg.norm(L1 - L2, 'fro')
+                dual = beta * np.linalg.norm(L2 - L2_prev, 'fro') / objective_scale
+                if primal <= consensus_tol and dual <= tol:
+                    residual = L1.T @ Sigma @ L1 - Sigma + omega * identity
+                    gradient = 4 * Sigma @ L1 @ residual / objective_scale
+                    projected = impose_support(L1 - gradient, support_mask)
+                    if triangular:
+                        np.fill_diagonal(projected, np.clip(np.diag(projected), -diagonal_bound, diagonal_bound))
+                    if np.linalg.norm(L1 - projected, 'fro') <= tol:
+                        break
 
     if best_Lambda is not None:
         return best_Lambda, best_omega

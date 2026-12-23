@@ -11,10 +11,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from admm import (
+    ADMM_DIAGONAL_BOUND,
     DEFAULT_ADMM_RADIUS,
     admm_solve,
     fixed_omega_admm_beta,
     initialize_admm_state,
+    impose_support,
 )
 from experiments.compute_objective_curve import (
     covariance_from_lambda_star,
@@ -32,6 +34,7 @@ def fit_and_report(Sigma_hat, mask, omega_ref, start, args):
     if beta is None:
         beta = fixed_omega_admm_beta(Sigma_hat, omega_ref, args.radius)
     target = Sigma_hat - omega_ref * np.eye(len(Sigma_hat))
+    scale = np.linalg.norm(Sigma_hat, 2) ** 2
     initial, _ = initialize_admm_state(len(Sigma_hat), mask, start, "halton")
     max_norm = np.linalg.norm(initial, ord=2)
     iterations = 0
@@ -43,10 +46,12 @@ def fit_and_report(Sigma_hat, mask, omega_ref, start, args):
         iterations = iteration
         max_norm = max(max_norm, np.linalg.norm(L1, ord=2), np.linalg.norm(L2, ord=2))
         primal = np.linalg.norm(L1 - L2, "fro")
-        dual = penalty * np.linalg.norm(L2 - previous_L2, "fro")
+        dual = penalty * np.linalg.norm(L2 - previous_L2, "fro") / scale
         SL1 = Sigma_hat @ L1
-        gradient = 4.0 * SL1 @ (L1.T @ SL1 - target)
-        stationarity = np.linalg.norm(gradient[mask])
+        gradient = 4.0 * SL1 @ (L1.T @ SL1 - target) / scale
+        projected = impose_support(L1 - gradient, mask)
+        np.fill_diagonal(projected, np.clip(np.diag(projected), -ADMM_DIAGONAL_BOUND, ADMM_DIAGONAL_BOUND))
+        stationarity = np.linalg.norm(L1 - projected, "fro")
         converged = max(primal, dual, stationarity) <= args.tol
         return converged
 
@@ -71,8 +76,8 @@ def fit_and_report(Sigma_hat, mask, omega_ref, start, args):
 
     print(f"  Halton start {start + 1}: {status}, iterations={iterations}, beta={beta:.6g}")
     print(
-        f"  Primal residual={primal:.3e}, dual residual={dual:.3e}, "
-        f"support gradient={stationarity:.3e}"
+        f"  Primal residual={primal:.3e}, scaled dual residual={dual:.3e}, "
+        f"projected gradient={stationarity:.3e}"
     )
     print(f"  Maximum iterate spectral norm={max_norm:.6f} (radius={args.radius:g})")
     print(f"  Omega={omega:.8f}, objective={frobenius_objective(Sigma_hat, Lambda, omega):.8g}")
