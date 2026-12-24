@@ -169,7 +169,13 @@ def solve_support_with_restarts(
     if not runs:
         return None
 
-    return min(runs, key=lambda run: run[2])
+    best = min(runs, key=lambda run: run[2])
+    if os.environ.get("ADMM_REFINE") == "true" and omega_fixed is not None:
+        if not np.any(np.tril(mask, -1)) or not np.any(np.triu(mask, 1)):
+            from optimizers.refinement import refine_support
+
+            return refine_support(Sigma, mask, best, prepare_candidate, beta, tol, max_iter)
+    return best
 
 
 def solve_support_worker(task):

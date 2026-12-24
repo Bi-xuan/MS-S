@@ -9,7 +9,9 @@ export OUTPUT_ROOT="$root" MS_S_TASK_QUEUE="$root/task_queue" N_JOBS=50
 export MPLCONFIGDIR="$root/.matplotlib"
 export SEARCH_OPTION=forward OMEGA_FORM=different KAPPA=0.93 ADMM_WARM_START=true
 export ADMM_BETA=0.001 ADMM_MAX_ITER=3200 MAX_RESTARTS=10 ADMM_RADIUS=3.75
-export TOP_PLATEAUS=2 BOOTSTRAP_REPLICATES=199 BOOTSTRAP_ALPHA=0.1 BOOTSTRAP_SEED=20260913 OBJECTIVE_FLOOR=1e-8
+export ADMM_REFINE=true RUN_MODEL_SELECTION=false
+export ADMM_DIAGNOSTICS_DIR="$root/diagnostics"
+mkdir -p "$ADMM_DIAGNOSTICS_DIR"
 unset OMEGA_REF
 
 bash "$root/source/experiments/run_empirical_covariance.bash" \

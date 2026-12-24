@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fit an ADMM support path and run Plateau Bootstrap on an empirical covariance.
+# Fit an ADMM support path on an empirical covariance.
 set -euo pipefail
 
 usage() {
@@ -26,6 +26,8 @@ Usage: run_empirical_covariance.bash COVARIANCE NUM_SAMPLES [PRIOR_KNOWLEDGE]
   ADMM_BETA defaults to 1 and also accepts auto.
   ADMM_RADIUS, ADMM_MAX_ITER, and MAX_RESTARTS configure the support fits.
   ADMM_WARM_START=true adds the preceding fit to the Halton starts in forward search.
+  The run ends after saving the ADMM fits and objective curve by default.
+  RUN_MODEL_SELECTION=true enables Plateau Bootstrap after fitting.
   TOP_PLATEAUS, BOOTSTRAP_REPLICATES, BOOTSTRAP_ALPHA, BOOTSTRAP_SEED,
   and OBJECTIVE_FLOOR configure the Plateau Bootstrap.
   If the penalty path has no bounded plateau, compare its endpoints.
@@ -95,6 +97,10 @@ echo "Run directory: ${RUN_DIR}"
         "$1" "$2" "${fit_options[@]}"
     echo "ADMM elapsed seconds: ${SECONDS}"
 } 2>&1 | tee "${RUN_DIR}/compute.log"
+
+if [[ "${RUN_MODEL_SELECTION:-false}" != true ]]; then
+    exit 0
+fi
 
 {
     SECONDS=0

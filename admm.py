@@ -1,6 +1,7 @@
 """ADMM solver and simulation helpers for Lambda/omega covariance models."""
 
 import argparse
+import os
 import numpy as np
 
 from objective import omega_matrix
@@ -10,7 +11,9 @@ DEFAULT_OMEGA_STAR = 0.1
 DEFAULT_ADMM_RADIUS = 3.75
 DEFAULT_ADMM_TOL = 1e-7
 STABILITY_MARGIN = 1e-8
-ADMM_DIAGONAL_BOUND = 1.0 - 1e-6
+ADMM_DIAGONAL_BOUND = float(os.getenv("ADMM_DIAGONAL_BOUND", "0.999999"))
+if not 0 < ADMM_DIAGONAL_BOUND < 1:
+    raise ValueError("ADMM_DIAGONAL_BOUND must lie strictly between zero and one.")
 
 
 def parse_args(argv=None):

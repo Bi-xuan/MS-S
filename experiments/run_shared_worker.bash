@@ -10,6 +10,11 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 export MKL_THREADING_LAYER="${MKL_THREADING_LAYER:-SEQUENTIAL}"
 
+if [[ -s "$root/diagonal_bound.txt" ]]; then
+    export ADMM_DIAGONAL_BOUND="$(cat "$root/diagonal_bound.txt")"
+    export ADMM_REFINE=true ADMM_DIAGNOSTICS_DIR="$root/diagnostics"
+    mkdir -p "$ADMM_DIAGNOSTICS_DIR"
+fi
 cpus="${SLURM_CPUS_PER_TASK:-5}"
 echo "Worker job ${SLURM_JOB_ID:-local} on $(hostname), $cpus CPUs"
 if [[ -e "$root/task_queue/STOP" ]]; then
